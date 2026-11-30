@@ -1,0 +1,52 @@
+﻿
+# Environment secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+build/
+
+# IDE and local configuration
+.vscode/
+.idea/
+.claude/
+.kilo/
+
+# Temporary QA and test artifacts
+_qa_*
+qa-*.png
+test-results/
+playwright-report/
+coverage/
+*.log
+typescript-errors.txt
+
+# Local disposable PostgreSQL database
+.pg18_disposable/
+
+# Temporary and backup files
+*.bak
+*.bak2
+*.orig
+*.fixed
+*.new
+
+# OS
+.DS_Store
+Thumbs.db
