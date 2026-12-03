@@ -7,7 +7,7 @@ Fails fast if the value is not in the approved allowlist.
 import pytest
 import pytest_asyncio
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -508,10 +508,12 @@ class TestMigrationPreCheck:
 
     # Precheck SQL sourced verbatim from alembic/versions/add_exclusion_constraint.py
     # (both the COUNT and the bounded-sample queries share identical overlap predicates).
+    # The only change is the table name: public.appointments → _precheck_appointments
+    # (a temporary table without the no_overlapping_appointments exclusion constraint).
     _PRECHECK_COUNT_SQL = text("""
         WITH active AS (
             SELECT id, doctor_id, starts_at, ends_at
-            FROM public.appointments
+            FROM _precheck_appointments
             WHERE status IN ('Scheduled', 'Rescheduled')
         )
         SELECT count(*)
@@ -526,7 +528,7 @@ class TestMigrationPreCheck:
     _PRECHECK_ROWS_SQL = text("""
         WITH active AS (
             SELECT id, doctor_id, starts_at, ends_at
-            FROM public.appointments
+            FROM _precheck_appointments
             WHERE status IN ('Scheduled', 'Rescheduled')
         )
         SELECT a1.doctor_id, a1.id as appt_1, a2.id as appt_2,
@@ -543,50 +545,235 @@ class TestMigrationPreCheck:
 
     @pytest.mark.precheck_untested
     async def test_migration_precheck_detects_overlaps(self, db_session, setup_doctor_and_patient):
-        """Genuinely overlapping Scheduled rows → precheck detects one pair."""
-        doctor_id = setup_doctor_and_patient["doctor_id"]
-        patient_id = setup_doctor_and_patient["patient_id"]
-        s1, e1 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc), datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
-        s2, e2 = datetime(2025, 6, 16, 14, 30, tzinfo=timezone.utc), datetime(2025, 6, 16, 15, 30, tzinfo=timezone.utc)
-        await create_appointment(db_session, doctor_id, patient_id, s1, e1, "Scheduled")
-        await create_appointment(db_session, doctor_id, patient_id, s2, e2, "Scheduled")
-        c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
-        rows = (await db_session.execute(self._PRECHECK_ROWS_SQL)).fetchall()
-        assert c == 1 and len(rows) == 1
+        """Two overlapping Scheduled appointments → precheck detects one pair."""
+        # Create a temporary table without the exclusion constraint.
+        # CREATE TEMP TABLE persists across transaction rollbacks and is auto-dropped
+        # at session end.
+        await db_session.execute(text("""
+            CREATE TEMP TABLE IF NOT EXISTS _precheck_appointments (
+                id UUID PRIMARY KEY,
+                doctor_id UUID NOT NULL,
+                starts_at TIMESTAMPTZ NOT NULL,
+                ends_at TIMESTAMPTZ NOT NULL,
+                status VARCHAR(50) NOT NULL
+            )
+        """))
+        await db_session.commit()
+
+        try:
+            doctor_id = setup_doctor_and_patient["doctor_id"]
+            s1 = datetime(2025, 6, 16, 14, 0, tzinfo=UTC)
+            e1 = datetime(2025, 6, 16, 15, 0, tzinfo=UTC)
+            s2 = datetime(2025, 6, 16, 14, 30, tzinfo=UTC)
+            e2 = datetime(2025, 6, 16, 15, 30, tzinfo=UTC)
+
+            # Insert into the temporary table (no exclusion constraint)
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": s1,
+                    "ends_at": e1,
+                    "status": "Scheduled",
+                },
+            )
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": s2,
+                    "ends_at": e2,
+                    "status": "Scheduled",
+                },
+            )
+            await db_session.commit()
+
+            c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
+            rows = (await db_session.execute(self._PRECHECK_ROWS_SQL)).fetchall()
+            assert c == 1 and len(rows) == 1
+        finally:
+            await db_session.execute(text("DROP TABLE IF EXISTS _precheck_appointments"))
+            await db_session.commit()
 
     @pytest.mark.precheck_untested
     async def test_migration_precheck_allows_adjacent(self, db_session, setup_doctor_and_patient):
         """Adjacent Scheduled rows (end==start) → zero overlaps."""
-        doctor_id = setup_doctor_and_patient["doctor_id"]
-        patient_id = setup_doctor_and_patient["patient_id"]
-        t0 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
-        tm = datetime(2025, 6, 16, 14, 30, tzinfo=timezone.utc)
-        t1 = datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
-        await create_appointment(db_session, doctor_id, patient_id, t0, tm, "Scheduled")
-        await create_appointment(db_session, doctor_id, patient_id, tm, t1, "Scheduled")
-        c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
-        assert c == 0
+        # Create a temporary table without the exclusion constraint.
+        await db_session.execute(text("""
+            CREATE TEMP TABLE IF NOT EXISTS _precheck_appointments (
+                id UUID PRIMARY KEY,
+                doctor_id UUID NOT NULL,
+                starts_at TIMESTAMPTZ NOT NULL,
+                ends_at TIMESTAMPTZ NOT NULL,
+                status VARCHAR(50) NOT NULL
+            )
+        """))
+        await db_session.commit()
+
+        try:
+            doctor_id = setup_doctor_and_patient["doctor_id"]
+            t0 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
+            tm = datetime(2025, 6, 16, 14, 30, tzinfo=timezone.utc)
+            t1 = datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
+
+            # Insert adjacent appointments into the temporary table (end==start, not overlapping)
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": t0,
+                    "ends_at": tm,
+                    "status": "Scheduled",
+                },
+            )
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": tm,
+                    "ends_at": t1,
+                    "status": "Scheduled",
+                },
+            )
+            await db_session.commit()
+
+            c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
+            assert c == 0
+        finally:
+            await db_session.execute(text("DROP TABLE IF EXISTS _precheck_appointments"))
+            await db_session.commit()
 
     @pytest.mark.precheck_untested
     async def test_migration_precheck_excludes_cancelled_completed(self, db_session, setup_doctor_and_patient):
         """Cancelled + Completed rows are invisible to the precheck CTE."""
-        doctor_id = setup_doctor_and_patient["doctor_id"]
-        patient_id = setup_doctor_and_patient["patient_id"]
-        t0 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
-        t1 = datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
-        await create_appointment(db_session, doctor_id, patient_id, t0, t1, "Cancelled")
-        await create_appointment(db_session, doctor_id, patient_id, t0, t1, "Completed")
-        c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
-        assert c == 0
+        # Create a temporary table without the exclusion constraint.
+        await db_session.execute(text("""
+            CREATE TEMP TABLE IF NOT EXISTS _precheck_appointments (
+                id UUID PRIMARY KEY,
+                doctor_id UUID NOT NULL,
+                starts_at TIMESTAMPTZ NOT NULL,
+                ends_at TIMESTAMPTZ NOT NULL,
+                status VARCHAR(50) NOT NULL
+            )
+        """))
+        await db_session.commit()
+
+        try:
+            doctor_id = setup_doctor_and_patient["doctor_id"]
+            t0 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
+            t1 = datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
+
+            # Insert Cancelled and Completed appointments into the temporary table
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": t0,
+                    "ends_at": t1,
+                    "status": "Cancelled",
+                },
+            )
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": t0,
+                    "ends_at": t1,
+                    "status": "Completed",
+                },
+            )
+            await db_session.commit()
+
+            c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
+            assert c == 0
+        finally:
+            await db_session.execute(text("DROP TABLE IF EXISTS _precheck_appointments"))
+            await db_session.commit()
 
     @pytest.mark.precheck_untested
     async def test_migration_precheck_excludes_rescheduled_when_cancelled(self, db_session, setup_doctor_and_patient):
         """Cancelled row hides the Scheduled overlap from the CTE."""
-        doctor_id = setup_doctor_and_patient["doctor_id"]
-        patient_id = setup_doctor_and_patient["patient_id"]
-        t0 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
-        t1 = datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
-        await create_appointment(db_session, doctor_id, patient_id, t0, t1, "Cancelled")
-        await create_appointment(db_session, doctor_id, patient_id, t0, t1, "Scheduled")
-        c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
-        assert c == 0
+        # Create a temporary table without the exclusion constraint.
+        await db_session.execute(text("""
+            CREATE TEMP TABLE IF NOT EXISTS _precheck_appointments (
+                id UUID PRIMARY KEY,
+                doctor_id UUID NOT NULL,
+                starts_at TIMESTAMPTZ NOT NULL,
+                ends_at TIMESTAMPTZ NOT NULL,
+                status VARCHAR(50) NOT NULL
+            )
+        """))
+        await db_session.commit()
+
+        try:
+            doctor_id = setup_doctor_and_patient["doctor_id"]
+            t0 = datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
+            t1 = datetime(2025, 6, 16, 15, 0, tzinfo=timezone.utc)
+
+            # Insert Cancelled and Scheduled appointments with identical times
+            # into the temporary table.
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": t0,
+                    "ends_at": t1,
+                    "status": "Cancelled",
+                },
+            )
+            await db_session.execute(
+                text("""
+                    INSERT INTO _precheck_appointments
+                        (id, doctor_id, starts_at, ends_at, status)
+                    VALUES (:id, :doc_id, :starts_at, :ends_at, :status)
+                """),
+                {
+                    "id": uuid.uuid4(),
+                    "doc_id": doctor_id,
+                    "starts_at": t0,
+                    "ends_at": t1,
+                    "status": "Scheduled",
+                },
+            )
+            await db_session.commit()
+
+            c = (await db_session.execute(self._PRECHECK_COUNT_SQL)).scalar()
+            assert c == 0
+        finally:
+            await db_session.execute(text("DROP TABLE IF EXISTS _precheck_appointments"))
+            await db_session.commit()

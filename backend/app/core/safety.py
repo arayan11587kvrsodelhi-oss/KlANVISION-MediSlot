@@ -15,7 +15,8 @@ Importers/callers:
 Affected API:
 - validate_db_name(), validate_host_port(), validate_driver(),
   validate_password(), validate_pg_version(), validate_disposable_confirmation()
-- build_test_database_url(), get_test_database_url()
+- build_test_database_url(), get_test_database_url(),
+  build_migration_test_database_url(), get_migration_test_database_url()
 - DatabaseSafetyError exception class
 - Constants: _ALLOWED_PG_DBS, _PG_HOST, _PG_PORT, _PG_USER, _PG_DRIVER,
   _EXPECTED_PG_MAJOR_VERSION, _NEON_TEST_ALLOWED_HOSTS
@@ -26,10 +27,13 @@ import re
 import urllib.parse
 from urllib.parse import urlparse
 
+from sqlalchemy.engine import URL
+
 
 # Explicit allowlist of approved disposable test database names.
 # Only these database names are permitted when PGDATABASE is set.
 _ALLOWED_PG_DBS = frozenset({"medislot_integration_test"})
+MIGRATION_TEST_DATABASE_NAME = "medislot_migration_test"
 
 # Fixed connection parameters â€” never derived from .env or arbitrary URLs.
 _PG_DRIVER = "postgresql+asyncpg"
@@ -65,6 +69,33 @@ class DatabaseSafetyError(RuntimeError):
     """Raised when database safety validation fails."""
 
 
+class UnapprovedDatabaseNameError(DatabaseSafetyError):
+    """Raised when a database name is outside the integration-test allowlist."""
+
+    def __init__(self, normalized: str) -> None:
+        super().__init__(
+            f"Disposable database name not approved: '{normalized}'. "
+            f"Approved names: {', '.join(sorted(_ALLOWED_PG_DBS))}"
+        )
+
+
+class InvalidLocalDatabasePortError(DatabaseSafetyError):
+    """Raised when local tests use a port other than the approved PostgreSQL port."""
+
+    def __init__(self, port: int) -> None:
+        super().__init__(
+            f"Integration tests (local mode) require port {_PG_PORT} (Docker PostgreSQL 18), "
+            f"got {port}. Port 5432 is reserved for native Windows PostgreSQL."
+        )
+
+
+class InvalidDatabaseUrlFormat(DatabaseSafetyError):
+    """Raised when a supplied SQLAlchemy URL cannot be parsed safely."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid database URL format.")
+
+
 def validate_db_name(db_name: str) -> str:
     """Validate database name against the explicit allowlist.
 
@@ -79,10 +110,7 @@ def validate_db_name(db_name: str) -> str:
     """
     normalized = db_name.strip()
     if normalized not in _ALLOWED_PG_DBS:
-        raise DatabaseSafetyError(
-            f"Disposable database name not approved: '{normalized}'. "
-            f"Approved names: {', '.join(sorted(_ALLOWED_PG_DBS))}"
-        )
+        raise UnapprovedDatabaseNameError(normalized)
     return normalized
 
 
@@ -119,10 +147,7 @@ def validate_host_port(host: str, port: int) -> tuple[str, int]:
                 "Remote or non-localhost databases are not permitted."
             )
         if port != _PG_PORT:
-            raise DatabaseSafetyError(
-                f"Integration tests (local mode) require port {_PG_PORT} (Docker PostgreSQL 17), "
-                f"got {port}. Port 5432 is reserved for native Windows PostgreSQL."
-            )
+            raise InvalidLocalDatabasePortError(port)
     elif mode == "remote":
         # In remote mode, host/port come from the Neon URL; validate_host_port
         # is still called but host/port are validated within _validate_neon_url instead.
@@ -188,7 +213,7 @@ def validate_pg_version(version_string: str) -> int:
     """Validate PostgreSQL major version from version string.
 
     Args:
-        version_string: PostgreSQL version string (e.g., "PostgreSQL 17.4 on x86_64-pc-linux-gnu").
+        version_string: PostgreSQL version string (e.g., "PostgreSQL 18.4 on x86_64-pc-linux-gnu").
 
     Returns:
         The major version number.
@@ -485,7 +510,6 @@ def build_test_database_url() -> str:
         # Build the URL using SQLAlchemy URL.create() from explicit parameters.
         # This ensures passwords with reserved characters are handled correctly
         # and the connection target is precisely validated.
-        from sqlalchemy.engine import URL
         url = URL.create(
             drivername="postgresql+asyncpg",
             username=_PG_USER,
@@ -529,6 +553,42 @@ def build_test_database_url() -> str:
         )
 
 
+def build_migration_test_database_url() -> str:
+    """Build a URL restricted to the dedicated local migration-test database."""
+    mode = _get_test_database_mode()
+    if mode != "local":
+        raise DatabaseSafetyError(
+            "Migration tests require local test database mode."
+        )
+
+    validate_disposable_confirmation()
+
+    db_name = os.environ.get("PGDATABASE", "")
+    if db_name != MIGRATION_TEST_DATABASE_NAME:
+        raise DatabaseSafetyError(
+            "Migration tests require PGDATABASE to be exactly "
+            f"'{MIGRATION_TEST_DATABASE_NAME}'."
+        )
+
+    passwd = os.environ.get("PGTEST_PASS", "")
+    validate_password(passwd)
+
+    host, port = validate_host_port(_PG_HOST, _PG_PORT)
+    validate_driver(_PG_DRIVER)
+
+    from sqlalchemy.engine import URL
+
+    url = URL.create(
+        drivername=_PG_DRIVER,
+        username=_PG_USER,
+        password=passwd,
+        host=host,
+        port=port,
+        database=MIGRATION_TEST_DATABASE_NAME,
+    )
+    return url.render_as_string(hide_password=False)
+
+
 def get_test_database_url() -> str:
     """Get the test database URL, validating every call (no caching).
 
@@ -536,6 +596,11 @@ def get_test_database_url() -> str:
         A validated PostgreSQL connection URL for asyncpg.
     """
     return build_test_database_url()
+
+
+def get_migration_test_database_url() -> str:
+    """Get the validated URL for the dedicated local migration-test database."""
+    return build_migration_test_database_url()
 
 
 def get_safe_test_database_url() -> str:

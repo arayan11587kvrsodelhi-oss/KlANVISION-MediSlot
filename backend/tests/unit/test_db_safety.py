@@ -10,27 +10,32 @@ Adversarial security review coverate:
 
 import os
 import re
-import pytest
 from unittest.mock import patch
 
+import pytest
+from sqlalchemy.engine import make_url
+
+from app.core.safety import _get_neon_test_allowed_hosts
 from tests.db_safety import (
-    validate_db_name,
-    validate_host_port,
-    validate_driver,
-    validate_password,
-    validate_pg_version,
-    validate_disposable_confirmation,
-    build_test_database_url,
-    get_test_database_url,
-    get_safe_test_database_url,
-    DatabaseSafetyError,
     _ALLOWED_PG_DBS,
+    _EXPECTED_PG_MAJOR_VERSION,
+    _PG_DRIVER,
     _PG_HOST,
     _PG_PORT,
-    _PG_DRIVER,
-    _EXPECTED_PG_MAJOR_VERSION,
+    MIGRATION_TEST_DATABASE_NAME,
+    DatabaseSafetyError,
+    build_migration_test_database_url,
+    build_test_database_url,
+    get_migration_test_database_url,
+    get_safe_test_database_url,
+    get_test_database_url,
+    validate_db_name,
+    validate_disposable_confirmation,
+    validate_driver,
+    validate_host_port,
+    validate_password,
+    validate_pg_version,
 )
-from app.core.safety import _get_neon_test_allowed_hosts
 
 # Common remote-mode helper env vars for passing tests
 _REMOTE_OK = {
@@ -56,9 +61,13 @@ class TestValidateDbName:
     def test_allowed_database_name_with_whitespace(self):
         assert validate_db_name("  medislot_integration_test  ") == "medislot_integration_test"
 
-    def test_disallowed_database_name_raises_error(self):
+    @pytest.mark.parametrize(
+        "database_name",
+        ["medislot_test", MIGRATION_TEST_DATABASE_NAME],
+    )
+    def test_disallowed_database_name_raises_error(self, database_name):
         with pytest.raises(DatabaseSafetyError, match="not approved"):
-            validate_db_name("medislot_test")
+            validate_db_name(database_name)
 
     def test_production_database_name_raises_error(self):
         with pytest.raises(DatabaseSafetyError, match="not approved"):
@@ -73,7 +82,10 @@ class TestValidateDbName:
             validate_db_name("")
 
     def test_allowlist_contains_expected_database(self):
-        assert "medislot_integration_test" in _ALLOWED_PG_DBS
+        assert (
+            len(_ALLOWED_PG_DBS) == 1
+            and "medislot_integration_test" in _ALLOWED_PG_DBS
+        )
 
 
 # ---- validate_host_port ----
@@ -231,25 +243,49 @@ class TestBuildTestDatabaseUrlLocal:
             assert "postgres:" in url
 
     def test_missing_pgdatabase_raises_error(self):
-        with patch.dict(os.environ, {
-            "PGTEST_PASS": "testpass", "PGTEST_DISPOSABLE_CONFIRM": "YES"
-        }, clear=True):
-            with pytest.raises(DatabaseSafetyError, match="require PGDATABASE"):
-                build_test_database_url()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "PGTEST_PASS": "testpass",
+                    "PGTEST_DISPOSABLE_CONFIRM": "YES",
+                },
+                clear=True,
+            ),
+            pytest.raises(DatabaseSafetyError, match="require PGDATABASE"),
+        ):
+            build_test_database_url()
 
     def test_missing_pgtest_pass_raises_error(self):
-        with patch.dict(os.environ, {
-            "PGDATABASE": "medislot_integration_test", "PGTEST_DISPOSABLE_CONFIRM": "YES"
-        }, clear=True):
-            with pytest.raises(DatabaseSafetyError, match="require PGTEST_PASS"):
-                build_test_database_url()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "PGDATABASE": "medislot_integration_test",
+                    "PGTEST_DISPOSABLE_CONFIRM": "YES",
+                },
+                clear=True,
+            ),
+            pytest.raises(DatabaseSafetyError, match="require PGTEST_PASS"),
+        ):
+            build_test_database_url()
 
     def test_missing_disposable_confirmation_raises_error(self):
-        with patch.dict(os.environ, {
-            "PGDATABASE": "medislot_integration_test", "PGTEST_PASS": "testpass"
-        }, clear=True):
-            with pytest.raises(DatabaseSafetyError, match="explicit disposable database confirmation"):
-                build_test_database_url()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "PGDATABASE": "medislot_integration_test",
+                    "PGTEST_PASS": "testpass",
+                },
+                clear=True,
+            ),
+            pytest.raises(
+                DatabaseSafetyError,
+                match="explicit disposable database confirmation",
+            ),
+        ):
+            build_test_database_url()
 
     def test_invalid_disposable_confirmation_raises_error(self):
         with patch.dict(os.environ, {
@@ -259,14 +295,28 @@ class TestBuildTestDatabaseUrlLocal:
             with pytest.raises(DatabaseSafetyError, match="explicit disposable database confirmation"):
                 build_test_database_url()
 
-    def test_disallowed_database_raises_error(self):
+    @pytest.mark.parametrize(
+        "database_name",
+        ["medislot_test", MIGRATION_TEST_DATABASE_NAME],
+    )
+    def test_disallowed_database_raises_error(self, database_name):
         with patch.dict(os.environ, {
             "TEST_DATABASE_MODE": "local",
-            "PGDATABASE": "medislot_test", "PGTEST_PASS": "testpass",
+            "PGDATABASE": database_name, "PGTEST_PASS": "testpass",
             "PGTEST_DISPOSABLE_CONFIRM": "YES"
         }, clear=True):
             with pytest.raises(DatabaseSafetyError, match="not approved"):
                 build_test_database_url()
+
+    def test_integration_url_getter_rejects_migration_database(self):
+        with patch.dict(os.environ, {
+            "TEST_DATABASE_MODE": "local",
+            "PGDATABASE": MIGRATION_TEST_DATABASE_NAME,
+            "PGTEST_PASS": "testpass",
+            "PGTEST_DISPOSABLE_CONFIRM": "YES",
+        }, clear=True):
+            with pytest.raises(DatabaseSafetyError, match="not approved"):
+                get_test_database_url()
 
     def test_url_uses_sqlalchemy_url_create(self):
         with patch.dict(os.environ, {
@@ -282,7 +332,6 @@ class TestBuildTestDatabaseUrlLocal:
             assert "postgres:p%40ss%3Aw0rd@" in url
 
     def test_password_preserved_with_reserved_chars(self):
-        from sqlalchemy.engine import make_url
         with patch.dict(os.environ, {
             "TEST_DATABASE_MODE": "local",
             "PGDATABASE": "medislot_integration_test",
@@ -301,6 +350,85 @@ class TestBuildTestDatabaseUrlLocal:
         }, clear=True):
             with pytest.raises(DatabaseSafetyError, match="whitespace-only"):
                 build_test_database_url()
+
+
+class TestBuildMigrationTestDatabaseUrl:
+    def test_builds_url_for_dedicated_local_database_only(self):
+        with patch.dict(os.environ, {
+            "TEST_DATABASE_MODE": "local",
+            "PGDATABASE": MIGRATION_TEST_DATABASE_NAME,
+            "PGTEST_PASS": "testpass",
+            "PGTEST_DISPOSABLE_CONFIRM": "YES",
+        }, clear=True):
+            from sqlalchemy.engine import make_url
+
+            parsed = make_url(build_migration_test_database_url())
+            assert parsed.drivername == "postgresql+asyncpg"
+            assert parsed.host == "localhost"
+            assert parsed.port == _PG_PORT
+            assert parsed.database == MIGRATION_TEST_DATABASE_NAME
+
+    @pytest.mark.parametrize(
+        "database_name",
+        ["medislot_integration_test", "medislot_test"],
+    )
+    def test_rejects_other_disposable_database_names(self, database_name):
+        with patch.dict(os.environ, {
+            "TEST_DATABASE_MODE": "local",
+            "PGDATABASE": database_name,
+            "PGTEST_PASS": "testpass",
+            "PGTEST_DISPOSABLE_CONFIRM": "YES",
+        }, clear=True):
+            with pytest.raises(DatabaseSafetyError, match="exactly"):
+                build_migration_test_database_url()
+
+    @pytest.mark.parametrize(
+        ("environment", "message"),
+        [
+            (
+                {
+                    "TEST_DATABASE_MODE": "local",
+                    "PGDATABASE": MIGRATION_TEST_DATABASE_NAME,
+                    "PGTEST_PASS": "testpass",
+                },
+                "explicit disposable database confirmation",
+            ),
+            (
+                {
+                    "TEST_DATABASE_MODE": "local",
+                    "PGDATABASE": MIGRATION_TEST_DATABASE_NAME,
+                    "PGTEST_DISPOSABLE_CONFIRM": "YES",
+                },
+                "require PGTEST_PASS",
+            ),
+        ],
+    )
+    def test_requires_existing_password_and_disposable_safeguards(
+        self, environment, message
+    ):
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            pytest.raises(DatabaseSafetyError, match=message),
+        ):
+            build_migration_test_database_url()
+
+    def test_remote_mode_is_rejected(self):
+        with patch.dict(os.environ, {
+            "TEST_DATABASE_MODE": "remote",
+            "PGDATABASE": MIGRATION_TEST_DATABASE_NAME,
+            "PGTEST_PASS": "testpass",
+            "PGTEST_DISPOSABLE_CONFIRM": "YES",
+        }, clear=True):
+            with pytest.raises(DatabaseSafetyError, match="local test database mode"):
+                build_migration_test_database_url()
+
+    def test_getter_uses_the_dedicated_builder(self, monkeypatch):
+        expected = "validated-migration-url"
+        monkeypatch.setattr(
+            "app.core.safety.build_migration_test_database_url",
+            lambda: expected,
+        )
+        assert get_migration_test_database_url() == expected
 
 
 # ---- build_test_database_url — remote mode (Neon) ----

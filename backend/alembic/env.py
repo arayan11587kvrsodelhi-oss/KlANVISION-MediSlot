@@ -6,7 +6,8 @@ Supports both non-test and test modes:
 - Non-test: Requires MIGRATION_DATABASE_URL, a direct PostgreSQL connection.
   Never falls back to the runtime DATABASE_URL.
 - Test: Requires explicit ALEMBIC_TEST_MODE=1 and
-  ALEMBIC_TEST_DATABASE_URL, validated against the approved disposable database.
+  ALEMBIC_TEST_DATABASE_KIND and ALEMBIC_TEST_DATABASE_URL, validated against
+  the approved database for that kind.
 
 Test mode requirements:
   - ALEMBIC_TEST_MODE must be exactly "1".
@@ -28,6 +29,7 @@ Important:
 import os
 import urllib.parse
 from logging.config import fileConfig
+from pathlib import Path
 
 from alembic import context
 from sqlalchemy import pool, text
@@ -83,7 +85,11 @@ def _parse_database_url_for_asyncpg(url: str) -> tuple[str, bool | None]:
 config = context.config
 
 # Interpret the config file for Python logging.
-if config.config_file_name is not None:
+if (
+    config.config_file_name is not None
+    and config.config_file_name.lower().endswith(".ini")
+    and Path(config.config_file_name).is_file()
+):
     fileConfig(config.config_file_name)
 
 
@@ -93,17 +99,28 @@ if config.config_file_name is not None:
 
 _ALEMBIC_TEST_MODE_RAW = os.environ.get("ALEMBIC_TEST_MODE")
 _ALEMBIC_TEST_DATABASE_URL_RAW = os.environ.get("ALEMBIC_TEST_DATABASE_URL")
+_ALEMBIC_TEST_DATABASE_KIND_RAW = os.environ.get("ALEMBIC_TEST_DATABASE_KIND")
+
+
+class InvalidAlembicTestDatabaseKind(RuntimeError):
+    """Raised when test mode does not select a supported database kind."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid ALEMBIC_TEST_DATABASE_KIND.")
+
 
 if _ALEMBIC_TEST_MODE_RAW is None or _ALEMBIC_TEST_MODE_RAW == "":
-    if _ALEMBIC_TEST_DATABASE_URL_RAW:
+    if _ALEMBIC_TEST_DATABASE_URL_RAW or _ALEMBIC_TEST_DATABASE_KIND_RAW:
         raise RuntimeError(
-            "ALEMBIC_TEST_DATABASE_URL is set but ALEMBIC_TEST_MODE is not '1'. "
+            "ALEMBIC test database settings are present but ALEMBIC_TEST_MODE "
+            "is not '1'. "
             "Set ALEMBIC_TEST_MODE=1 to enable test mode, or remove "
-            "ALEMBIC_TEST_DATABASE_URL for non-test execution."
+            "the ALEMBIC_TEST_DATABASE_* settings for non-test execution."
         )
 
     ALEMBIC_TEST_MODE = False
     ALEMBIC_TEST_DATABASE_URL = ""
+    ALEMBIC_TEST_DATABASE_KIND = ""
 
 elif _ALEMBIC_TEST_MODE_RAW != "1":
     raise RuntimeError(
@@ -114,48 +131,51 @@ elif _ALEMBIC_TEST_MODE_RAW != "1":
 else:
     ALEMBIC_TEST_MODE = True
     ALEMBIC_TEST_DATABASE_URL = _ALEMBIC_TEST_DATABASE_URL_RAW or ""
+    ALEMBIC_TEST_DATABASE_KIND = _ALEMBIC_TEST_DATABASE_KIND_RAW or ""
 
 
 def _assert_valid_test_mode_setup() -> None:
     """Validate all required conditions for test-mode execution."""
     from app.core.safety import (
         DatabaseSafetyError,
+        InvalidDatabaseUrlFormat,
+        build_migration_test_database_url,
         build_test_database_url,
     )
     from sqlalchemy.engine import make_url
 
+    if ALEMBIC_TEST_DATABASE_KIND not in {"integration", "migration"}:
+        raise InvalidAlembicTestDatabaseKind
+
     if not ALEMBIC_TEST_DATABASE_URL:
         raise RuntimeError(
             "ALEMBIC_TEST_MODE=1 but ALEMBIC_TEST_DATABASE_URL is not set. "
-            "Set both ALEMBIC_TEST_MODE=1 and ALEMBIC_TEST_DATABASE_URL to the "
-            "approved disposable test database URL."
+            "Set the test mode, database kind, and approved disposable URL."
         )
 
     try:
-        approved_url = build_test_database_url()
+        if ALEMBIC_TEST_DATABASE_KIND == "integration":
+            approved_url = build_test_database_url()
+        else:
+            approved_url = build_migration_test_database_url()
     except DatabaseSafetyError as exc:
         raise RuntimeError(
             f"Test database validation failed: {exc}"
         ) from exc
 
-    # Compare URL components (excluding password) since build_test_database_url
-    # returns URL with password hidden for security
+    # Compare the complete URL so credentials and connection overrides match.
     try:
         supplied = make_url(ALEMBIC_TEST_DATABASE_URL)
         approved = make_url(approved_url)
-    except Exception as exc:
-        raise RuntimeError(f"Invalid database URL format: {exc}") from exc
+    except Exception:
+        raise InvalidDatabaseUrlFormat from None
 
-    # Compare all components except password
-    if (supplied.drivername != approved.drivername or
-        supplied.username != approved.username or
-        supplied.host != approved.host or
-        supplied.port != approved.port or
-        supplied.database != approved.database):
+    # URL equality includes credentials and query parameters, which asyncpg
+    # applies after the authority fields and can otherwise use to override host.
+    if supplied != approved:
         raise RuntimeError(
-            "ALEMBIC_TEST_DATABASE_URL does not match the approved test database. "
-            "Ensure NEON_TEST_DATABASE_URL, NEON_TEST_ALLOWED_HOSTS, and "
-            "PGTEST_DISPOSABLE_CONFIRM are set correctly."
+            "ALEMBIC_TEST_DATABASE_URL does not match the approved database "
+            f"for kind '{ALEMBIC_TEST_DATABASE_KIND}'."
         )
 
 
@@ -306,27 +326,28 @@ async def run_async_migrations() -> None:
         connect_args=connect_kwargs,
     )
 
-    # Use explicit connection with transaction management
-    async with connectable.connect() as connection:
-        try:
-            if ALEMBIC_TEST_MODE:
-                await connection.run_sync(
-                    _validate_pg_version_before_migration
-                )
+    try:
+        # Use explicit connection with transaction management
+        async with connectable.connect() as connection:
+            try:
+                if ALEMBIC_TEST_MODE:
+                    await connection.run_sync(
+                        _validate_pg_version_before_migration
+                    )
 
-            # Widen alembic_version.version_num before Alembic reads or writes
-            # it, otherwise revision 008 (37 chars) overflows VARCHAR(32).
-            await connection.run_sync(_prepare_version_table)
-            await connection.commit()
+                # Widen alembic_version.version_num before Alembic reads or writes
+                # it, otherwise revision 008 (37 chars) overflows VARCHAR(32).
+                await connection.run_sync(_prepare_version_table)
+                await connection.commit()
 
-            await connection.run_sync(do_run_migrations)
-            # Commit the transaction explicitly
-            await connection.commit()
-        except Exception:
-            await connection.rollback()
-            raise
-        finally:
-            await connectable.dispose()
+                await connection.run_sync(do_run_migrations)
+                # Commit the transaction explicitly
+                await connection.commit()
+            except Exception:
+                await connection.rollback()
+                raise
+    finally:
+        await connectable.dispose()
 
 
 def run_migrations_online() -> None:
