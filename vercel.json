@@ -1,0 +1,8 @@
+﻿{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://klanvision-medislot-api.onrender.com/api/:path*"
+    }
+  ]
+}
