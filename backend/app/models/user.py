@@ -45,7 +45,8 @@ class User(UUIDModel, TimestampMixin, SQLModel, table=True):
 
     email: str = Field(sa_column=String(255, collation="C"))
     password_hash: str = Field(sa_column=String(255))
-    role: str = Field(sa_column=String(20))
+    role: UserRole = Field(sa_column=Column(String(20), nullable=False))
+
     is_active: bool = Field(default=True)
     last_login_at: datetime | None = Field(default=None)
 

@@ -29,6 +29,7 @@ from app.models.user import (
     DoctorProfile,
     PatientProfile,
     User,
+    UserRole,
     UserSession,
 )
 from app.services.doctor_application_files import StoredDocument
@@ -235,7 +236,7 @@ async def register_patient(
         user = User(
             email=email,
             password_hash=hash_password(password),
-            role="patient",
+            role=UserRole.PATIENT,
             is_active=True,
         )
         session.add(user)
@@ -288,7 +289,7 @@ async def register_doctor(
         user = User(
             email=email,
             password_hash=hash_password(password),
-            role="doctor",
+            role=UserRole.DOCTOR,
             is_active=True,
         )
         session.add(user)
@@ -1312,7 +1313,7 @@ async def approve_doctor_application(
             doctor_user = User(
                 email=application.email.lower(),
                 password_hash=hash_password(secrets.token_urlsafe(48)),
-                role="doctor",
+                role=UserRole.DOCTOR,
                 is_active=False,
             )
             session.add(doctor_user)
@@ -1428,7 +1429,7 @@ async def activate_doctor_account(
             select(User).where(User.id == doctor_profile.user_id).with_for_update()
         )
         user = user_result.scalar_one_or_none()
-        if not user or user.role != "doctor" or user.is_active:
+        if not user or user.role != UserRole.DOCTOR or user.is_active:
             raise ValueError("Invalid or expired activation token")
 
         # The originating application holds the administrator verification
@@ -1536,7 +1537,7 @@ async def reissue_activation_invitation(doctor_id: str) -> dict[str, str]:
             select(User).where(User.id == doctor_profile.user_id).with_for_update()
         )
         user = user_result.scalar_one_or_none()
-        if user is None or user.role != "doctor":
+        if user is None or user.role != UserRole.DOCTOR:
             raise ValueError("Doctor not found")
         if user.is_active:
             raise ValueError("Doctor account is already activated")
@@ -1675,7 +1676,7 @@ async def create_doctor(
         user = User(
             email=email,
             password_hash=hash_password(password),
-            role="doctor",
+            role=UserRole.DOCTOR,
             is_active=True,
         )
         session.add(user)
@@ -1824,7 +1825,7 @@ async def list_patients():
             select(PatientProfile)
             .options(joinedload(PatientProfile.user))
             .join(User, PatientProfile.user_id == User.id)
-            .where(User.role == "patient")
+            .where(User.role == UserRole.PATIENT)
         )
 
         patients = result.scalars().unique().all()
@@ -1833,9 +1834,9 @@ async def list_patients():
             {
                 "id": str(getattr(patient, "patient_id", patient.user_id)),
                 "name": patient.name,
-                "email": (patient.user.email if patient.user else None),
+                "email": patient.user.email if patient.user else None,
                 "phone": patient.phone,
-                "is_active": (patient.user.is_active if patient.user else None),
+                "is_active": patient.user.is_active if patient.user else None,
             }
             for patient in patients
         ]
