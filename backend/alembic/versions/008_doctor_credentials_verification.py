@@ -56,8 +56,7 @@ depends_on = None
 _NORMALIZED_EXPRESSION = (
     # Mirrors normalize_registration_number(): strip everything that is not
     # a letter or digit and upper-case the remainder.
-    "upper(regexp_replace(coalesce(medical_registration_number, ''), "
-    "'[^A-Za-z0-9]', '', 'g'))"
+    "upper(regexp_replace(coalesce(medical_registration_number, ''), '[^A-Za-z0-9]', '', 'g'))"
 )
 
 
@@ -174,9 +173,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Reverse revision 008.
 
-    Nothing is destroyed: every column removed here was added by this revision
-    and carries no data that exists elsewhere, except the credential-verification
-    copy that remains authoritative on ``doctor_applications``.
+    Downgrading drops profile-level credential verification values and the
+    ``activated_at`` audit timestamp. The normalized registration value can be
+    recomputed from its source registration number, and the original credential
+    review fields remain on ``doctor_applications``. ``activated_at`` has no
+    source column and its values cannot be recovered after downgrade.
 
     WARNING - bookability regression: dropping
     ``doctor_profiles.credentials_verified`` removes the only per-profile

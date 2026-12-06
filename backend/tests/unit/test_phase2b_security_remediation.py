@@ -15,7 +15,7 @@ import ast
 import asyncio
 import subprocess
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta, time
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -233,9 +233,7 @@ def _where_clause(statement_sql: str) -> str:
 @pytest.mark.asyncio
 async def test_public_doctor_listing_filters_on_verified_credentials(monkeypatch):
     capture = _QueryCapture()
-    monkeypatch.setattr(
-        auth_service, "get_session_factory", lambda: lambda: capture
-    )
+    monkeypatch.setattr(auth_service, "get_session_factory", lambda: lambda: capture)
 
     await auth_service.list_doctors()
 
@@ -247,18 +245,14 @@ async def test_public_doctor_listing_filters_on_verified_credentials(monkeypatch
 @pytest.mark.asyncio
 async def test_public_doctor_lookup_filters_on_verified_credentials(monkeypatch):
     capture = _QueryCapture()
-    monkeypatch.setattr(
-        auth_service, "get_session_factory", lambda: lambda: capture
-    )
+    monkeypatch.setattr(auth_service, "get_session_factory", lambda: lambda: capture)
 
     await auth_service.get_doctor(str(uuid4()))
     await auth_service.get_doctor(str(uuid4()), require_bookable=False)
 
     bookable_sql, internal_sql = capture.compiled
     assert "doctor_profiles.credentials_verified" in _where_clause(bookable_sql)
-    assert "doctor_profiles.credentials_verified" not in _where_clause(
-        internal_sql
-    )
+    assert "doctor_profiles.credentials_verified" not in _where_clause(internal_sql)
 
 
 @pytest.mark.asyncio
@@ -291,9 +285,7 @@ async def test_admin_created_doctor_starts_unverified_and_inactive(monkeypatch):
         location="Clinic",
     )
 
-    profile = next(
-        item for item in session.added if item.__class__.__name__ == "DoctorProfile"
-    )
+    profile = next(item for item in session.added if item.__class__.__name__ == "DoctorProfile")
     assert profile.is_active is False
     assert profile.credentials_verified is False
 
@@ -346,12 +338,10 @@ async def test_submission_persists_normalized_registration(monkeypatch):
     monkeypatch.setattr(
         outbox,
         "send_email",
-        lambda *a, **k: asyncio.sleep(0),
+        lambda *_args, **_kwargs: asyncio.sleep(0),
     )
 
-    application = next(
-        item for item in session.added if isinstance(item, DoctorApplication)
-    )
+    application = next(item for item in session.added if isinstance(item, DoctorApplication))
     assert application.medical_registration_number == "reg-123"
     assert application.medical_registration_number_normalized == "REG123"
 
@@ -359,7 +349,7 @@ async def test_submission_persists_normalized_registration(monkeypatch):
 def _integrity_error(constraint: str) -> IntegrityError:
     original = SimpleNamespace(
         diag=SimpleNamespace(constraint_name=constraint),
-        __str__=lambda self: constraint,
+        __str__=lambda _: constraint,
     )
     return IntegrityError("INSERT", {}, original)
 
@@ -372,9 +362,7 @@ def _integrity_error(constraint: str) -> IntegrityError:
     ],
 )
 @pytest.mark.asyncio
-async def test_concurrent_duplicate_submissions_hit_db_constraint(
-    monkeypatch, constraint
-):
+async def test_concurrent_duplicate_submissions_hit_db_constraint(monkeypatch, constraint):
     """Two concurrent submissions both pass the pre-check; the index decides.
 
     Simulated by making the INSERT flush raise the IntegrityError PostgreSQL
@@ -411,19 +399,12 @@ async def test_concurrent_submission_email_conflict_is_mapped(monkeypatch):
 
 
 def test_registration_uniqueness_index_is_declared_on_models():
-    index_names = {
-        index.name for index in DoctorApplication.__table__.indexes
-    }
+    index_names = {index.name for index in DoctorApplication.__table__.indexes}
     assert "uq_doctor_applications_normalized_registration" in index_names
 
 
 def test_migration_008_declares_normalized_unique_index():
-    migration = (
-        BACKEND_ROOT
-        / "alembic"
-        / "versions"
-        / "008_doctor_credentials_verification.py"
-    )
+    migration = BACKEND_ROOT / "alembic" / "versions" / "008_doctor_credentials_verification.py"
     source = migration.read_text(encoding="utf-8")
     tree = ast.parse(source)
 
@@ -479,9 +460,7 @@ def test_revision_ids_fit_alembic_version_column():
 
 
 def test_migration_007_downgrade_documents_data_loss():
-    migration = (
-        BACKEND_ROOT / "alembic" / "versions" / "007_doctor_applications.py"
-    )
+    migration = BACKEND_ROOT / "alembic" / "versions" / "007_doctor_applications.py"
     source = migration.read_text(encoding="utf-8")
     lowered = source.lower()
 
@@ -499,16 +478,12 @@ def test_migration_007_downgrade_documents_data_loss():
 
 
 def test_migration_007_downgrade_refuses_non_empty_tables():
-    migration = (
-        BACKEND_ROOT / "alembic" / "versions" / "007_doctor_applications.py"
-    )
+    migration = BACKEND_ROOT / "alembic" / "versions" / "007_doctor_applications.py"
     source = migration.read_text(encoding="utf-8")
     tree = ast.parse(source)
 
     downgrade = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "downgrade"
+        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "downgrade"
     )
     downgrade_source = ast.get_source_segment(source, downgrade)
     assert "RuntimeError" in downgrade_source
@@ -745,9 +720,7 @@ async def test_activation_email_failure_is_recoverable(monkeypatch):
     )
     monkeypatch.setattr(outbox, "DELIVERY_BACKOFF_SECONDS", (0.0, 0.0))
 
-    result = await auth_service.approve_doctor_application(
-        str(application.id), uuid4()
-    )
+    result = await auth_service.approve_doctor_application(str(application.id), uuid4())
 
     assert result["status"] == "approved"
     assert result["notification_queued"] is False
@@ -771,9 +744,7 @@ async def test_activation_email_failure_is_recoverable(monkeypatch):
 
 
 def test_services_no_longer_import_send_email_directly():
-    source = (BACKEND_ROOT / "app" / "services" / "auth_service.py").read_text(
-        encoding="utf-8"
-    )
+    source = (BACKEND_ROOT / "app" / "services" / "auth_service.py").read_text(encoding="utf-8")
     assert "from app.services.email_service import send_email" not in source
     # Only the outbox may talk to the SMTP transport.
     assert "deliver_notification" in source
@@ -828,9 +799,7 @@ def test_status_token_policy_invariants(monkeypatch):
 
     asyncio.run(_submit(monkeypatch, session))
 
-    application = next(
-        item for item in session.added if isinstance(item, DoctorApplication)
-    )
+    application = next(item for item in session.added if isinstance(item, DoctorApplication))
     token = captured["token"]
 
     # Cryptographically random, high-entropy, URL-safe token.
@@ -862,9 +831,7 @@ async def test_status_token_reveals_only_own_status(monkeypatch):
     )
     _install_session(monkeypatch, _Session([application, application]))
 
-    result = await auth_service.get_doctor_application_status(
-        str(application.id), "own-token"
-    )
+    result = await auth_service.get_doctor_application_status(str(application.id), "own-token")
 
     assert result is not None
     for forbidden in (
@@ -987,9 +954,7 @@ async def test_admin_update_doctor_unknown_doctor_raises(monkeypatch):
 async def test_admin_doctor_listing_includes_inactive_doctors(monkeypatch):
     """An admin roster that hides deactivated doctors can never reactivate them."""
     capture = _QueryCapture()
-    monkeypatch.setattr(
-        auth_service, "get_session_factory", lambda: lambda: capture
-    )
+    monkeypatch.setattr(auth_service, "get_session_factory", lambda: lambda: capture)
 
     await auth_service.list_doctors(bookable_only=False)
 

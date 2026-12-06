@@ -1,7 +1,7 @@
 """User and authentication models."""
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum as PyEnum
 from typing import TYPE_CHECKING, Optional
 
@@ -47,7 +47,7 @@ class User(UUIDModel, TimestampMixin, SQLModel, table=True):
     password_hash: str = Field(sa_column=String(255))
     role: str = Field(sa_column=String(20))
     is_active: bool = Field(default=True)
-    last_login_at: Optional[datetime] = Field(default=None)
+    last_login_at: datetime | None = Field(default=None)
 
     patient_profile: Optional["PatientProfile"] = Relationship(
         back_populates="user", sa_relationship_kwargs={"uselist": False}
@@ -79,15 +79,13 @@ class PatientProfile(UUIDModel, TimestampMixin, SQLModel, table=True):
     """Patient-specific profile information."""
 
     __tablename__ = "patient_profiles"
-    __table_args__ = (
-        Index("ix_patient_profiles_user_id", "user_id", unique=True),
-    )
+    __table_args__ = (Index("ix_patient_profiles_user_id", "user_id", unique=True),)
 
     user_id: uuid.UUID = Field(foreign_key="users.id", unique=True, ondelete="CASCADE")
     name: str = Field(sa_column=String(255))
     phone: str = Field(sa_column=String(50))
     date_of_birth: datetime = Field(sa_column=DateTime(timezone=False))
-    registered_on: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    registered_on: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     user: User = Relationship(back_populates="patient_profile")
     saved_doctors: list["SavedDoctor"] = Relationship(
@@ -130,7 +128,7 @@ class DoctorProfile(UUIDModel, TimestampMixin, SQLModel, table=True):
         default=False,
         sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
-    credentials_verified_at: Optional[datetime] = Field(
+    credentials_verified_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
@@ -166,9 +164,7 @@ class AdminProfile(UUIDModel, TimestampMixin, SQLModel, table=True):
     """Admin-specific profile information."""
 
     __tablename__ = "admin_profiles"
-    __table_args__ = (
-        Index("ix_admin_profiles_user_id", "user_id", unique=True),
-    )
+    __table_args__ = (Index("ix_admin_profiles_user_id", "user_id", unique=True),)
 
     user_id: uuid.UUID = Field(foreign_key="users.id", unique=True, ondelete="CASCADE")
     name: str = Field(sa_column=String(255))
@@ -208,8 +204,8 @@ class UserSession(UUIDModel, TimestampMixin, SQLModel, table=True):
     csrf_token: str = Field(sa_column=String(128))
     expires_at: datetime = Field(index=True)
     is_active: bool = Field(default=True)
-    ip_address: Optional[str] = Field(default=None, sa_column=String(45))
-    user_agent: Optional[str] = Field(default=None, sa_column=String(500))
+    ip_address: str | None = Field(default=None, sa_column=String(45))
+    user_agent: str | None = Field(default=None, sa_column=String(500))
 
     user: User = Relationship(back_populates="sessions")
 
@@ -227,7 +223,7 @@ class DoctorInvitation(UUIDModel, TimestampMixin, SQLModel, table=True):
     doctor_id: uuid.UUID = Field(foreign_key="doctor_profiles.id", ondelete="CASCADE")
     code: str = Field(sa_column=String(64))
     used: bool = Field(default=False)
-    used_at: Optional[datetime] = Field(default=None)
+    used_at: datetime | None = Field(default=None)
     expires_at: datetime
 
     doctor: DoctorProfile = Relationship(back_populates="invitations")
@@ -255,9 +251,7 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
             postgresql_where=text(
                 "status IN ('pending', 'under_review', 'more_information_required')"
             ),
-            sqlite_where=text(
-                "status IN ('pending', 'under_review', 'more_information_required')"
-            ),
+            sqlite_where=text("status IN ('pending', 'under_review', 'more_information_required')"),
         ),
         Index(
             "uq_doctor_applications_nonrejected_registration",
@@ -312,12 +306,8 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
     phone: str = Field(sa_column=Column(String(50), nullable=False))
     specialization: str = Field(sa_column=Column(String(100), nullable=False))
     medical_degree: str = Field(sa_column=Column(String(255), nullable=False))
-    medical_registration_number: str = Field(
-        sa_column=Column(String(100), nullable=False)
-    )
-    state_medical_council: str = Field(
-        sa_column=Column(String(255), nullable=False)
-    )
+    medical_registration_number: str = Field(sa_column=Column(String(100), nullable=False))
+    state_medical_council: str = Field(sa_column=Column(String(255), nullable=False))
     experience_years: int = Field(default=0, ge=0, le=60)
     current_clinic: str = Field(sa_column=Column(String(500), nullable=False))
     clinic_address: str = Field(sa_column=Column(String(500), nullable=False))
@@ -335,7 +325,7 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
         foreign_key="users.id",
         nullable=True,
     )
-    admin_reviewed_at: Optional[datetime] = Field(default=None, nullable=True)
+    admin_reviewed_at: datetime | None = Field(default=None, nullable=True)
     admin_rejection_reason: str | None = Field(
         default=None,
         sa_column=Column(String(2000), nullable=True),
@@ -348,7 +338,7 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
         default=False,
         sa_column=Column(Boolean, nullable=False, server_default=text("false")),
     )
-    credentials_reviewed_at: Optional[datetime] = Field(
+    credentials_reviewed_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
@@ -360,11 +350,11 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
     # Normalized (trimmed, upper-cased, separators removed) registration number.
     # Uniqueness across non-rejected applications is enforced by a partial unique
     # index in migration 008; it is populated by the application layer only.
-    medical_registration_number_normalized: Optional[str] = Field(
+    medical_registration_number_normalized: str | None = Field(
         default=None,
         sa_column=Column(String(100), nullable=True),
     )
-    activated_at: Optional[datetime] = Field(
+    activated_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
@@ -378,14 +368,14 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
     )
 
     # Relationships
-    user: Optional[User] = Relationship(
+    user: User | None = Relationship(
         back_populates="doctor_application",
         sa_relationship_kwargs={
             "uselist": False,
             "foreign_keys": "[DoctorApplication.user_id]",
         },
     )
-    doctor: Optional[DoctorProfile] = Relationship(
+    doctor: DoctorProfile | None = Relationship(
         back_populates="application",
         sa_relationship_kwargs={
             "primaryjoin": "foreign(DoctorApplication.user_id) == DoctorProfile.user_id",
@@ -430,9 +420,7 @@ class DoctorApplicationDocument(UUIDModel, TimestampMixin, SQLModel, table=True)
         ondelete="CASCADE",
     )
     document_type: str = Field(sa_column=Column(String(32), nullable=False))
-    storage_filename: str = Field(
-        sa_column=Column(String(64), nullable=False)
-    )
+    storage_filename: str = Field(sa_column=Column(String(64), nullable=False))
     mime_type: str = Field(sa_column=Column(String(100), nullable=False))
     size_bytes: int = Field(
         ge=1,

@@ -1,4 +1,3 @@
-
 """Application configuration using Pydantic Settings."""
 
 from functools import lru_cache
@@ -6,6 +5,27 @@ from typing import Annotated
 
 from pydantic import Field, PostgresDsn, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class InsecureProductionCookieError(ValueError):
+    """Raised when production environment is configured without secure cookies."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "COOKIE_SECURE must be True when ENVIRONMENT is production. "
+            "Set COOKIE_SECURE=True in your production .env file."
+        )
+
+
+class MissingMigrationDatabaseUrlError(ValueError):
+    """Raised when MIGRATION_DATABASE_URL is omitted for Alembic operations."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "MIGRATION_DATABASE_URL is required for all non-test "
+            "Alembic executions. Set it to the direct PostgreSQL "
+            "connection URL. There is no fallback to DATABASE_URL."
+        )
 
 
 class Settings(BaseSettings):
@@ -42,8 +62,7 @@ class Settings(BaseSettings):
         Field(
             default=None,
             description=(
-                "Direct PostgreSQL connection URL required for all "
-                "non-test Alembic executions"
+                "Direct PostgreSQL connection URL required for all non-test Alembic executions"
             ),
         ),
     ] = None
@@ -83,10 +102,7 @@ class Settings(BaseSettings):
     def validate_production_cookie_security(self) -> "Settings":
         """Require secure cookies when running in production."""
         if self.ENVIRONMENT.lower() == "production" and not self.COOKIE_SECURE:
-            raise ValueError(
-                "COOKIE_SECURE must be True when ENVIRONMENT is production. "
-                "Set COOKIE_SECURE=True in your production .env file."
-            )
+            raise InsecureProductionCookieError
         return self
 
     # CORS
@@ -141,11 +157,7 @@ class Settings(BaseSettings):
         There is deliberately no fallback to DATABASE_URL.
         """
         if self.MIGRATION_DATABASE_URL is None:
-            raise ValueError(
-                "MIGRATION_DATABASE_URL is required for all non-test "
-                "Alembic executions. Set it to the direct PostgreSQL "
-                "connection URL. There is no fallback to DATABASE_URL."
-            )
+            raise MissingMigrationDatabaseUrlError
 
         url = str(self.MIGRATION_DATABASE_URL)
 

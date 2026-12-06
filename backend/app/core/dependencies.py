@@ -1,18 +1,19 @@
 """FastAPI dependencies for authentication and authorization."""
 
+import uuid
 from datetime import UTC, datetime
 from typing import Annotated
-import uuid
+
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from app.core.config import get_settings
 from app.core.security import decode_access_token
 from app.db.session import get_session
 from app.models.user import User, UserRole, UserSession
 from app.services.auth_service import _hash_token
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
 
 # Bearer token scheme for optional header-based auth (API clients)
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -53,6 +54,83 @@ def _enforce_role(current_user: User, required_role: UserRole) -> User:
     return current_user
 
 
+async def _authenticate_cookie_session(
+    session: AsyncSession,
+    cookie_token: str,
+) -> User:
+    """Authenticate a user via the opaque HTTP-only session cookie."""
+    try:
+        hashed = _hash_token(cookie_token)
+        result = await session.execute(select(UserSession).where(UserSession.token == hashed))
+        session_record = result.scalar_one_or_none()
+    except Exception:
+        raise _unauthorized("Authentication required") from None
+
+    if not session_record or not session_record.is_active:
+        raise _unauthorized("Session expired or revoked")
+
+    if _is_session_expired(session_record):
+        raise _unauthorized("Session expired or revoked")
+
+    try:
+        result = await session.execute(select(User).where(User.id == session_record.user_id))
+        user = result.scalar_one_or_none()
+    except Exception:
+        raise _unauthorized("Authentication required") from None
+
+    if not user or not user.is_active:
+        raise _unauthorized("User not found or deactivated")
+
+    return user
+
+
+async def _authenticate_bearer_token(
+    session: AsyncSession,
+    bearer_token: str,
+) -> User:
+    """Authenticate a user via a Bearer JWT access token and active session."""
+    try:
+        payload = decode_access_token(bearer_token)
+    except Exception:
+        raise _unauthorized("Invalid or expired token") from None
+
+    if not payload:
+        raise _unauthorized("Invalid or expired token")
+
+    user_id = payload.get("sub")
+    sid = payload.get("sid")
+    if not user_id or not sid:
+        raise _unauthorized("Invalid token payload")
+
+    try:
+        session_uuid = uuid.UUID(sid)
+    except (ValueError, TypeError):
+        raise _unauthorized("Invalid token payload") from None
+
+    try:
+        result = await session.execute(select(UserSession).where(UserSession.id == session_uuid))
+        session_record = result.scalar_one_or_none()
+    except Exception:
+        raise _unauthorized("Authentication required") from None
+
+    if not session_record:
+        raise _unauthorized("Session expired or revoked")
+
+    # user_id from JWT is a string, session_record.user_id is UUID - compare as strings
+    if str(session_record.user_id) != user_id:
+        raise _unauthorized("Session belongs to another user")
+
+    if not session_record.is_active or _is_session_expired(session_record):
+        raise _unauthorized("Session expired or revoked")
+
+    result = await session.execute(select(User).where(User.id == session_record.user_id))
+    user = result.scalar_one_or_none()
+    if not user or not user.is_active:
+        raise _unauthorized("User not found or deactivated")
+
+    return user
+
+
 async def get_current_user(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -82,75 +160,10 @@ async def get_current_user(
 
     # Cookie path: opaque session token — SHA-256 hash then exact session lookup
     if cookie_token and not credentials:
-        try:
-            hashed = _hash_token(cookie_token)
-            result = await session.execute(
-                select(UserSession).where(UserSession.token == hashed)
-            )
-            session_record = result.scalar_one_or_none()
-        except Exception:
-            raise _unauthorized("Authentication required")
-
-        if not session_record or not session_record.is_active:
-            raise _unauthorized("Session expired or revoked")
-
-        if _is_session_expired(session_record):
-            raise _unauthorized("Session expired or revoked")
-
-        try:
-            result = await session.execute(select(User).where(User.id == session_record.user_id))
-            user = result.scalar_one_or_none()
-        except Exception:
-            raise _unauthorized("Authentication required")
-
-        if not user or not user.is_active:
-            raise _unauthorized("User not found or deactivated")
-
-        return user
+        return await _authenticate_cookie_session(session, cookie_token)
 
     # Bearer path: JWT access_token — decode, extract sid, retrieve exact session
-    try:
-        payload = decode_access_token(bearer_token or token)
-    except Exception:
-        raise _unauthorized("Invalid or expired token")
-
-    if not payload:
-        raise _unauthorized("Invalid or expired token")
-
-    user_id = payload.get("sub")
-    sid = payload.get("sid")
-    if not user_id or not sid:
-        raise _unauthorized("Invalid token payload")
-
-    try:
-        session_uuid = uuid.UUID(sid)
-    except (ValueError, TypeError):
-        raise _unauthorized("Invalid token payload")
-
-    try:
-        result = await session.execute(
-            select(UserSession).where(UserSession.id == session_uuid)
-        )
-        session_record = result.scalar_one_or_none()
-    except Exception:
-        raise _unauthorized("Authentication required")
-
-    if not session_record:
-        raise _unauthorized("Session expired or revoked")
-
-    # user_id from JWT is a string, session_record.user_id is UUID - compare as strings
-    if str(session_record.user_id) != user_id:
-        raise _unauthorized("Session belongs to another user")
-
-    if not session_record.is_active or _is_session_expired(session_record):
-        raise _unauthorized("Session expired or revoked")
-
-    result = await session.execute(select(User).where(User.id == session_record.user_id))
-    user = result.scalar_one_or_none()
-    if not user or not user.is_active:
-        raise _unauthorized("User not found or deactivated")
-
-    return user
+    return await _authenticate_bearer_token(session, bearer_token or token)
 
 
 async def require_role(
@@ -195,9 +208,7 @@ async def get_optional_user(
 
     try:
         hashed = _hash_token(token)
-        result = await session.execute(
-            select(UserSession).where(UserSession.token == hashed)
-        )
+        result = await session.execute(select(UserSession).where(UserSession.token == hashed))
         session_record = result.scalar_one_or_none()
     except Exception:
         return None

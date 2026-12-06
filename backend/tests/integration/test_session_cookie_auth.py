@@ -10,10 +10,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from app.api.v1.auth.controller import AuthController
 from app.core.security import decode_access_token
 from app.main import app
-
 
 pytestmark = pytest.mark.asyncio
 
@@ -135,16 +133,12 @@ async def test_expired_session_cookie_is_rejected(client, integration_engine):
     assert resp.status_code == 401, resp.text
 
 
-async def test_refresh_rotates_cookie_and_old_value_stops_working(
-    client, integration_engine
-):
+async def test_refresh_rotates_cookie_and_old_value_stops_working(client, integration_engine):
     email, resp = await _register_patient(client, "refresh")
     old_cookie = client.cookies.get("session_token")
     csrf = resp.json()["csrf_token"]
 
-    refreshed = await client.post(
-        "/api/v1/auth/refresh", headers={"X-CSRF-Token": csrf}
-    )
+    refreshed = await client.post("/api/v1/auth/refresh", headers={"X-CSRF-Token": csrf})
     assert refreshed.status_code == 200, refreshed.text
 
     new_cookie = client.cookies.get("session_token")
@@ -170,9 +164,7 @@ async def test_two_users_cookies_are_isolated(client, integration_engine):
     cookie_a = client.cookies.get("session_token")
     id_a = (await client.get("/api/v1/patients/me")).json()["id"]
 
-    async with AsyncClient(
-        transport=Transport(app=app), base_url="http://testserver"
-    ) as other:
+    async with AsyncClient(transport=Transport(app=app), base_url="http://testserver") as other:
         email_b, _ = await _register_patient(other, "iso-b")
         id_b = (await other.get("/api/v1/patients/me")).json()["id"]
 
@@ -193,9 +185,7 @@ async def test_bearer_authentication_still_works(client, integration_engine):
     token = resp.json()["access_token"]
 
     client.cookies.clear()
-    me = await client.get(
-        "/api/v1/patients/me", headers={"Authorization": f"Bearer {token}"}
-    )
+    me = await client.get("/api/v1/patients/me", headers={"Authorization": f"Bearer {token}"})
     assert me.status_code == 200, me.text
 
 
@@ -213,14 +203,14 @@ async def test_auth_me_accepts_opaque_session_cookie_and_bearer(client, integrat
     assert me_cookie.json()["user"]["role"] == "patient"
 
     client.cookies.clear()
-    me_bearer = await client.get(
-        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
-    )
+    me_bearer = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me_bearer.status_code == 200, me_bearer.text
     assert me_bearer.json()["user"]["id"] == expected_id
 
 
-async def test_public_doctors_listing_returns_200_with_credential_columns(client, integration_engine):
+async def test_public_doctors_listing_returns_200_with_credential_columns(
+    client, integration_engine
+):
     """GET /api/v1/doctors must query credentials_verified without UndefinedColumnError."""
     resp = await client.get("/api/v1/doctors")
     assert resp.status_code == 200, resp.text
@@ -231,6 +221,7 @@ async def test_public_doctors_listing_returns_200_with_credential_columns(client
 async def test_appointment_book_list_reschedule_cancel_workflow(client, integration_engine):
     """Verify full patient appointment lifecycle against PostgreSQL 18 + exclusion constraint."""
     from datetime import date, timedelta
+
     from app.core.security import hash_password
 
     doc_user_id = uuid.uuid4()
@@ -243,7 +234,8 @@ async def test_appointment_book_list_reschedule_cancel_workflow(client, integrat
     async with integration_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO users (id, created_at, updated_at, email, password_hash, role, is_active) "
+                "INSERT INTO users (id, created_at, updated_at, email, password_hash, "
+                "role, is_active) "
                 "VALUES (:id, NOW(), NOW(), :email, :pw, 'doctor', true)"
             ),
             {"id": doc_user_id, "email": doc_email, "pw": hash_password("DocPass123!")},
@@ -255,7 +247,8 @@ async def test_appointment_book_list_reschedule_cancel_workflow(client, integrat
                 "is_active, slot_minutes, tone, availability, unavailable_dates, timezone_name, "
                 "credentials_verified) "
                 "VALUES (:id, NOW(), NOW(), :uid, 'Dr. Verified', '+15550099', 'Cardiology', 8, "
-                "'Clinic', '[\"English\"]', '', 5.0, 1, true, 30, 'blue', :avail, '[]', 'UTC', true)"
+                "'Clinic', '[\"English\"]', '', 5.0, 1, true, 30, 'blue', :avail, '[]', 'UTC', "
+                "true)"
             ),
             {"id": doc_profile_id, "uid": doc_user_id, "avail": availability},
         )

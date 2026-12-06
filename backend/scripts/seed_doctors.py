@@ -1,35 +1,38 @@
 """Seed script to populate the development database with fictional doctors.
 
 This script creates 8 fictional doctor accounts with varied specializations
-and realistic future availability slots for testing the booking workflow.
+and realistic availability slots for testing the booking workflow.
 
 Usage:
     cd backend
     python -m scripts.seed_doctors
 
-Environment protection: This script refuses to run against production
-environments (ENVIRONMENT=production). It only executes when
-ENVIRONMENT=development (the default) or explicitly set to a non-production
-value.
+Environment protection:
+    Refuses to run against production environments.
 """
 
 import asyncio
 import json
-import sys
-from datetime import UTC, date, timedelta
-from typing import Iterable
-
-sys.path.insert(0, ".")
+import logging
 
 from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.security import hash_password
 from app.db.session import get_session_factory
-from app.models.user import User, UserRole, DoctorProfile
+from app.models.user import DoctorProfile, User, UserRole
+
+logger = logging.getLogger(__name__)
 
 
-def _get_fictional_doctors():
+class ProductionSeedingDisabledError(RuntimeError):
+    """Raised when database seeding is attempted in production."""
+
+    def __init__(self) -> None:
+        super().__init__("Refusing to seed data: production environments are protected.")
+
+
+def _get_fictional_doctors() -> list[dict]:
     """Return the list of 8 fictional doctor records to seed."""
     return [
         {
@@ -131,60 +134,46 @@ def _get_fictional_doctors():
     ]
 
 
-def _build_availability(timezone_name: str, slot_minutes: int) -> list[dict]:
-    """Build a week's worth of availability slots for a doctor.
-
-    Returns a list of day configs with start/end times in HH:MM format.
-    Each day gets 1-2 working windows to simulate a realistic schedule.
-    """
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-    try:
-        tz = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        tz = UTC
-
-    # Monday=1 through Sunday=7
-    days = [
-        {"day": 1, "start": "09:00", "end": "12:00"},  # Mon morning
-        {"day": 1, "start": "14:00", "end": "17:00"},  # Mon afternoon
-        {"day": 2, "start": "09:00", "end": "12:00"},  # Tue morning
-        {"day": 2, "start": "14:00", "end": "17:00"},  # Tue afternoon
-        {"day": 3, "start": "09:00", "end": "12:00"},  # Wed morning
-        {"day": 4, "start": "09:00", "end": "12:00"},  # Thu morning
-        {"day": 4, "start": "14:00", "end": "16:00"},  # Thu early afternoon
-        {"day": 5, "start": "09:00", "end": "13:00"},  # Fri morning
+def _build_availability(
+    timezone_name: str,
+    slot_minutes: int,
+) -> list[dict]:
+    """Build weekly availability configurations for a doctor."""
+    return [
+        {"day": 1, "start": "09:00", "end": "12:00"},
+        {"day": 1, "start": "14:00", "end": "17:00"},
+        {"day": 2, "start": "09:00", "end": "12:00"},
+        {"day": 2, "start": "14:00", "end": "17:00"},
+        {"day": 3, "start": "09:00", "end": "12:00"},
+        {"day": 4, "start": "09:00", "end": "12:00"},
+        {"day": 4, "start": "14:00", "end": "16:00"},
+        {"day": 5, "start": "09:00", "end": "13:00"},
     ]
-    return days
 
 
 async def seed_doctors() -> dict[str, int]:
     """Seed the database with fictional doctors.
 
-    Returns a summary dict with counts of created/skipped doctors.
-    Idempotent: existing doctors are skipped, not overwritten.
+    Existing doctors are skipped, making this operation idempotent.
+    Returns the number of created and skipped doctors.
     """
     settings = get_settings()
 
-    # Environment guard: refuse to run against production
     if settings.ENVIRONMENT.lower() == "production":
-        raise RuntimeError(
-            "Refusing to seed data: this script must not run against production. "
-            "Set ENVIRONMENT=development before running."
-        )
+        raise ProductionSeedingDisabledError
 
-    sf = get_session_factory()
+    session_factory = get_session_factory()
     created_count = 0
     skipped_count = 0
 
-    async with sf() as session:
-        # Fetch all existing doctors' emails for idempotency check
+    async with session_factory() as session:
         result = await session.execute(select(User).where(User.role == UserRole.DOCTOR))
         existing_doctors = result.scalars().all()
-        existing_emails = {d.email for d in existing_doctors}
+        existing_emails = {doctor.email for doctor in existing_doctors}
 
         for doc_data in _get_fictional_doctors():
             email = doc_data["email"]
+
             if email in existing_emails:
                 skipped_count += 1
                 continue
@@ -208,10 +197,12 @@ async def seed_doctors() -> dict[str, int]:
                 tone=doc_data["tone"],
                 slot_minutes=doc_data["slot_minutes"],
                 timezone_name=doc_data["timezone_name"],
-                availability=json.dumps(_build_availability(
-                    doc_data["timezone_name"],
-                    doc_data["slot_minutes"],
-                )),
+                availability=json.dumps(
+                    _build_availability(
+                        doc_data["timezone_name"],
+                        doc_data["slot_minutes"],
+                    )
+                ),
                 unavailable_dates="[]",
             )
             session.add(doctor)
@@ -219,9 +210,18 @@ async def seed_doctors() -> dict[str, int]:
 
         await session.commit()
 
-    return {"created": created_count, "skipped": skipped_count}
+    return {
+        "created": created_count,
+        "skipped": skipped_count,
+    }
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     summary = asyncio.run(seed_doctors())
-    print(f"Seeded {summary['created']} new doctors, skipped {summary['skipped']}.")
+
+    logger.info(
+        "Seeded %s new doctors, skipped %s.",
+        summary["created"],
+        summary["skipped"],
+    )

@@ -1,54 +1,46 @@
 """Database session management with async SQLAlchemy."""
 
-import urllib.parse
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
 
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlmodel import SQLModel
 
 from app.core.config import get_settings
+from app.core.safety import _parse_database_url as _parse_shared_database_url
 
 
 def _parse_database_url(url: str) -> tuple[str, bool | None]:
-    """Parse database URL and convert sslmode to asyncpg-compatible SSL settings.
+    """Apply the shared, validated asyncpg connection policy to the runtime URL.
 
-    asyncpg does not accept 'sslmode' as a connection parameter — it uses
-    the 'ssl' connect arg instead. We strip sslmode/channel_binding from the
-    query string and set ssl=True in connect_args when sslmode=require (the
-    common Neon/managed-postgres case), or ssl=False when sslmode=disable.
+    This is the single policy for every asyncpg connection path (runtime,
+    integration tests, and Alembic). It is delegated to
+    ``app.core.safety._parse_database_url`` so the parsing logic is not
+    duplicated and cannot drift from the validated test/Alembic behaviour.
 
-    Other sslmode values are left in the URL for libpq-style drivers; for
-    asyncpg we only support sslmode=disable (ssl=False) and sslmode=require
-    (ssl=True with verification).
+    Query parameters that could rewrite the destination, credentials, or TLS
+    material (``host``, ``port``, ``user``, ``password``, ``database``,
+    ``passfile``, ``service``, ``servicefile``, ``target_session_attrs``,
+    ``ssl*`` and friends) are rejected before the engine is created. Only
+    approved compatibility options (``channel_binding``) are accepted, and
+    they are stripped before asyncpg sees them.
+
+    Supported modes and the resulting asyncpg ``ssl`` connect argument:
+
+    - ``sslmode=require`` -> ``ssl=True``. asyncpg turns ``True`` into
+      ``ssl.create_default_context()`` and ``SSLMode.verify_full``, so the
+      server certificate chain and hostname are verified.
+    - ``sslmode=disable`` -> ``ssl=False`` (explicit, unencrypted).
+    - no ``sslmode`` -> ``ssl=False`` (legacy local development URLs).
+    - Other values -> ``DatabaseSafetyError``. Unsupported modes fail closed
+      and are never silently downgraded to ``ssl=False``.
     """
-    parsed = urllib.parse.urlparse(url)
-    qs_params = urllib.parse.parse_qs(parsed.query)
-
-    sslmode = qs_params.get("sslmode", [None])[0]
-    channel_binding = qs_params.get("channel_binding", [None])[0]
-
-    # Build clean query without sslmode/channel_binding
-    clean_qs = urllib.parse.urlencode(
-        {k: v for k, v in qs_params.items() if k not in ("sslmode", "channel_binding")},
-        doseq=True,
-    )
-
-    # Determine asyncpg ssl setting from sslmode
-    if sslmode == "disable":
-        ssl_arg = False
-    elif sslmode == "require":
-        ssl_arg = True  # asyncpg will use default verification
-    else:
-        # For other sslmode values (allow, etc.) with asyncpg,
-        # we set ssl=False and let the URL param pass through to libpq if needed.
-        ssl_arg = False
-
-    # Reconstruct URL without sslmode/channel_binding
-    clean_parsed = parsed._replace(query=clean_qs)
-    new_url = urllib.parse.urlunparse(clean_parsed)
-
-    return new_url, ssl_arg
+    return _parse_shared_database_url(url)
 
 
 def create_engine() -> AsyncEngine:
@@ -72,25 +64,24 @@ def create_engine() -> AsyncEngine:
     )
 
 
-# Global engine instance
+# Module-level singletons: intentionally shared across application dependencies.
 _engine: AsyncEngine | None = None
 
 
 def get_engine() -> AsyncEngine:
     """Get or create the global engine instance."""
-    global _engine
+    global _engine  # noqa: PLW0603
     if _engine is None:
         _engine = create_engine()
     return _engine
 
 
-# Session factory
 _async_session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     """Get or create the async session factory."""
-    global _async_session_factory
+    global _async_session_factory  # noqa: PLW0603
     if _async_session_factory is None:
         _async_session_factory = async_sessionmaker(
             get_engine(),
@@ -139,8 +130,10 @@ async def init_db() -> None:
 
 async def close_db() -> None:
     """Close database connections."""
-    global _engine, _async_session_factory
+    global _engine, _async_session_factory  # noqa: PLW0603
+
     if _engine is not None:
         await _engine.dispose()
         _engine = None
+
     _async_session_factory = None

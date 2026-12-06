@@ -1,4 +1,3 @@
-
 """User-related schemas."""
 
 import re
@@ -7,10 +6,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
-
 # ---------------------------------------------------------------------------
 # Patient schemas
 # ---------------------------------------------------------------------------
+
 
 class PatientProfileCreate(BaseModel):
     name: Annotated[str, Field(min_length=2, max_length=255)]
@@ -69,6 +68,7 @@ class PatientRegisterRequest(BaseModel):
 # Doctor schemas
 # ---------------------------------------------------------------------------
 
+
 class DoctorProfileCreate(BaseModel):
     name: Annotated[str, Field(min_length=2, max_length=255)]
     email: Annotated[
@@ -98,6 +98,7 @@ class DoctorProfileCreate(BaseModel):
 # ---------------------------------------------------------------------------
 # Authentication schemas
 # ---------------------------------------------------------------------------
+
 
 class UserLogin(BaseModel):
     email: Annotated[

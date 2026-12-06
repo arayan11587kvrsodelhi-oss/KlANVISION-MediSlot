@@ -3,11 +3,13 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from starlette.middleware.cors import CORSMiddleware
 
+from app.api.v1 import admin, appointments, auth, doctor_applications, doctors, patients
 from app.api.v1.auth.controller import AuthController
 from app.core.config import get_settings
 from app.core.exceptions import (
@@ -18,8 +20,29 @@ from app.core.exceptions import (
     validation_exception_handler,
 )
 from app.core.middleware import CsrfProtectionMiddleware
-from app.db.session import close_db
+from app.db.session import close_db, get_engine
 from app.schemas.base import BaseResponse
+
+
+class InvalidCorsConfigurationError(ValueError):
+    """Raised when CORS allows wildcard origins alongside credentials."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "CORS wildcard origin '*' is not allowed when CORS_ALLOW_CREDENTIALS is True. "
+            "Set explicit trusted origins instead."
+        )
+
+
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Return a generic 500 response for unhandled exceptions."""
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+async def _status_detail_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    """Return status and detail from domain HTTP exceptions."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -30,13 +53,13 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Application lifespan handler for startup and shutdown events."""
     settings = get_settings()
-    
+
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
     logger.info(f"Environment: {settings.ENVIRONMENT}")
     logger.info(f"Debug mode: {settings.DEBUG}")
 
     yield
-    
+
     # Shutdown
     logger.info("Shutting down...")
     await close_db()
@@ -60,10 +83,7 @@ settings = get_settings()
 # Reject wildcard origins when credentials are enabled
 _cors_origins = settings.CORS_ORIGINS or [settings.FRONTEND_URL]
 if "*" in _cors_origins and settings.CORS_ALLOW_CREDENTIALS:
-    raise ValueError(
-        "CORS wildcard origin '*' is not allowed when CORS_ALLOW_CREDENTIALS is True. "
-        "Set explicit trusted origins instead."
-    )
+    raise InvalidCorsConfigurationError
 app.add_middleware(CsrfProtectionMiddleware)
 
 # CORS is registered AFTER CsrfProtectionMiddleware so it is the OUTERMOST
@@ -87,23 +107,14 @@ app.add_middleware(AuthController)
 # Register exception handlers
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(HTTPException, http_exception_handler)
-app.add_exception_handler(Exception, lambda r, e: JSONResponse(
-    status_code=500,
-    content={"detail": "Internal server error"}
-))
+app.add_exception_handler(Exception, _unhandled_exception_handler)
 
 # Add custom exception handlers for business logic
-app.add_exception_handler(AppointmentOverlapError, lambda r, e: JSONResponse(
-    status_code=e.status_code,
-    content={"detail": e.detail}
-))
-app.add_exception_handler(AppointmentCancellationWindowClosedError, lambda r, e: JSONResponse(
-    status_code=e.status_code,
-    content={"detail": e.detail}
-))
-
-# Import routers - will be registered after all models are defined
-from app.api.v1 import admin, appointments, auth, doctor_applications, doctors, patients
+app.add_exception_handler(AppointmentOverlapError, _status_detail_exception_handler)
+app.add_exception_handler(
+    AppointmentCancellationWindowClosedError,
+    _status_detail_exception_handler,
+)
 
 # Include routers
 prefix = get_settings().API_PREFIX
@@ -124,10 +135,6 @@ async def health_check() -> dict[str, str]:
 @app.get("/ready", tags=["Health"])
 async def readiness_check() -> JSONResponse:
     """Readiness check - verifies database connectivity."""
-    from sqlalchemy import text
-
-    from app.db.session import get_engine
-    
     engine = get_engine()
     try:
         async with engine.connect() as conn:

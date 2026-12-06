@@ -2,10 +2,13 @@
 
 import logging
 import sys
-from pathlib import Path
 
-from pydantic_settings import SettingsConfigDict
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+try:
+    from python_json_logger import JsonFormatter
+except ImportError:
+    JsonFormatter = None
 
 
 class LoggingSettings(BaseSettings):
@@ -26,11 +29,9 @@ def setup_logging(settings: LoggingSettings) -> None:
     log_level = getattr(logging, settings.level.upper(), logging.INFO)
 
     if settings.fmt == "json":
-        try:
-            from python_json_logger import JsonFormatter
-
+        if JsonFormatter is not None:
             formatter = JsonFormatter()
-        except ImportError:
+        else:
             formatter = logging.Formatter(
                 "%(levelname)s:%(name)s:%(message)s",
                 datefmt="%Y-%m-%dT%H:%M:%S%z",

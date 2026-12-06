@@ -1,6 +1,6 @@
 """Regression tests for opaque session-cookie authentication.
 
-The cookie ``session_token`` must carry a random opaque credential whose
+The configured session cookie must carry a random opaque credential whose
 SHA-256 digest alone is stored in ``user_sessions.token``. Previously the cookie
 carried the JWT while the row stored the digest of a *different, discarded*
 random value, so ``sha256(cookie)`` could never match and every
@@ -21,7 +21,6 @@ from app.core.security import decode_access_token
 from app.db import session as dbs
 from app.models.user import UserRole
 from app.services import auth_service
-
 
 # --------------------------------------------------------------------------- #
 # Helpers / fakes
@@ -91,6 +90,21 @@ class _Begin:
 
     async def __aexit__(self, *_exc):
         return False
+
+
+def _session_cookie_name():
+    return auth_routes.get_settings().SESSION_COOKIE_NAME
+
+
+def _csrf_cookie_name():
+    return auth_routes.get_settings().CSRF_COOKIE_NAME
+
+
+def _cookie_request_header(value="opaque-cookie"):
+    return (
+        b"cookie",
+        f"{_session_cookie_name()}={value}".encode(),
+    )
 
 
 def _user(role="patient"):
@@ -209,8 +223,8 @@ def test_cookie_value_is_not_a_jwt():
     response = JSONResponse(content={})
     auth_routes.set_auth_cookies(response, _result_payload())
 
-    line = _cookie_line(_cookie_headers(response), "session_token")
-    assert "session_token=opaque-credential-value" in line
+    line = _cookie_line(_cookie_headers(response), _session_cookie_name())
+    assert f"{_session_cookie_name()}=opaque-credential-value" in line
     # The JWT must never be placed in the cookie.
     assert "header.payload.signature" not in line
     assert decode_access_token("opaque-credential-value") is None
@@ -223,7 +237,7 @@ def test_session_cookie_attributes():
     response = JSONResponse(content={})
     auth_routes.set_auth_cookies(response, _result_payload())
 
-    line = _cookie_line(_cookie_headers(response), "session_token")
+    line = _cookie_line(_cookie_headers(response), _session_cookie_name())
     assert "HttpOnly" in line
     assert "Path=/" in line
     assert "Samesite=lax" in line or "SameSite=lax" in line
@@ -238,8 +252,8 @@ def test_csrf_cookie_is_readable_by_javascript_and_matches_lifetime():
     response = JSONResponse(content={})
     auth_routes.set_auth_cookies(response, _result_payload())
 
-    line = _cookie_line(_cookie_headers(response), "csrf_token")
-    assert "csrf_token=csrf-value" in line
+    line = _cookie_line(_cookie_headers(response), _csrf_cookie_name())
+    assert f"{_csrf_cookie_name()}=csrf-value" in line
     assert "HttpOnly" not in line  # JS must read it for the double-submit header
     assert f"Max-Age={int(auth_service.SESSION_LIFETIME.total_seconds())}" in line
     assert "Path=/" in line
@@ -250,7 +264,7 @@ def test_cookie_lifetime_matches_database_expiry():
 
     response = JSONResponse(content={})
     auth_routes.set_auth_cookies(response, _result_payload())
-    line = _cookie_line(_cookie_headers(response), "session_token")
+    line = _cookie_line(_cookie_headers(response), _session_cookie_name())
 
     cookie_seconds = int(auth_service.SESSION_LIFETIME.total_seconds())
     assert f"Max-Age={cookie_seconds}" in line
@@ -274,8 +288,8 @@ def test_clear_auth_cookies_expires_both():
     response = JSONResponse(content={})
     auth_routes.clear_auth_cookies(response)
 
-    session_line = _cookie_line(_cookie_headers(response), "session_token")
-    csrf_line = _cookie_line(_cookie_headers(response), "csrf_token")
+    session_line = _cookie_line(_cookie_headers(response), _session_cookie_name())
+    csrf_line = _cookie_line(_cookie_headers(response), _csrf_cookie_name())
     assert "Max-Age=0" in session_line
     assert "Max-Age=0" in csrf_line
     assert "HttpOnly" in session_line
@@ -302,7 +316,10 @@ async def _noop_session():
 @pytest.fixture(autouse=True)
 def _no_real_database(monkeypatch):
     """Never let these tests reach a real engine."""
-    factory = lambda: (lambda: _Session())  # noqa: E731
+
+    def factory():
+        return _Session
+
     monkeypatch.setattr(dbs, "get_session_factory", factory)
     monkeypatch.setattr(auth_service, "get_session_factory", factory)
 
@@ -314,7 +331,7 @@ def test_cookie_authenticated_patients_me_returns_200():
     app.dependency_overrides[deps.get_current_user] = lambda: user
     client = TestClient(app, raise_server_exceptions=False)
 
-    client.cookies.set("session_token", "opaque-cookie-credential")
+    client.cookies.set(_session_cookie_name(), "opaque-cookie-credential")
     response = client.get("/api/v1/patients/me")
 
     assert response.status_code == 200, response.text
@@ -328,7 +345,8 @@ def test_bearer_still_authenticates_the_same_route():
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.get(
-        "/api/v1/patients/me", headers={"Authorization": "Bearer any-valid-jwt"}
+        "/api/v1/patients/me",
+        headers={"Authorization": "Bearer any-valid-jwt"},
     )
     assert response.status_code == 200, response.text
 
@@ -341,7 +359,7 @@ def test_wrong_user_cookie_cannot_read_another_patients_data():
     app.dependency_overrides[deps.get_current_user] = lambda: other
     client = TestClient(app, raise_server_exceptions=False)
 
-    client.cookies.set("session_token", "attacker-cookie")
+    client.cookies.set(_session_cookie_name(), "attacker-cookie")
     response = client.get("/api/v1/patients/me")
 
     assert response.status_code == 200
@@ -440,7 +458,8 @@ async def test_refresh_rotates_credential_and_csrf(pinned_session_factory):
         is_active=True,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    session = pinned_session_factory(_Session([record, user]))
+    session = _Session([record, user])
+    pinned_session_factory(session)
 
     result = await auth_service.refresh_token("old-cookie-value")
 
@@ -473,7 +492,8 @@ async def test_refresh_invalidates_the_previous_cookie(pinned_session_factory):
         is_active=True,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    pinned_session_factory(_Session([record, user]))
+    session = _Session([record, user])
+    pinned_session_factory(session)
 
     result = await auth_service.refresh_token("old-cookie-value")
 
@@ -496,7 +516,8 @@ async def test_refresh_accepts_bearer_jwt(pinned_session_factory):
         is_active=True,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    pinned_session_factory(_Session([record, user]))
+    session = _Session([record, user])
+    pinned_session_factory(session)
 
     result = await auth_service.refresh_token(jwt)
     assert decode_access_token(result["access_token"])["sid"] == str(sid)
@@ -514,7 +535,8 @@ async def test_refresh_uses_row_lock_for_atomicity(pinned_session_factory):
         is_active=True,
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    session = pinned_session_factory(_Session([record, user]))
+    session = _Session([record, user])
+    pinned_session_factory(session)
 
     await auth_service.refresh_token("old")
 
@@ -538,7 +560,7 @@ async def test_get_current_user_expired_cookie_returns_specific_detail():
         "type": "http",
         "method": "GET",
         "path": "/api/v1/patients/me",
-        "headers": [(b"cookie", b"session_token=opaque-cookie")],
+        "headers": [_cookie_request_header("opaque-cookie")],
     }
     request = Request(scope)
 
@@ -584,7 +606,7 @@ async def test_get_optional_user_returns_none_for_expired_cookie():
         "type": "http",
         "method": "GET",
         "path": "/api/v1/doctors",
-        "headers": [(b"cookie", b"session_token=opaque-cookie")],
+        "headers": [_cookie_request_header("opaque-cookie")],
     }
     request = Request(scope)
 

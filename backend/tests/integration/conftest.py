@@ -1,4 +1,3 @@
-
 """Shared fixtures for integration tests.
 
 Importers:
@@ -25,14 +24,13 @@ from sqlalchemy.ext.asyncio import (
 )
 
 import app.db.session as db_module
-
 from app.api.v1.admin.routes import router as admin_router
 from app.core.config import get_settings
 from tests.db_safety import (
+    _parse_database_url,
     get_test_database_url,
     validate_disposable_confirmation,
     validate_pg_version,
-    _parse_database_url,
 )
 
 
@@ -64,7 +62,6 @@ async def integration_client(integration_test_app: FastAPI):
 def integration_db_url() -> str:
     """Resolve the disposable integration database URL."""
     return get_test_database_url()
-
 
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
@@ -112,11 +109,10 @@ async def integration_engine(integration_db_url: str):
         await engine.dispose()
 
 
-
 @pytest_asyncio.fixture(loop_scope="function")
 async def integration_patient_user(integration_engine) -> dict:
     """Create a patient and return an authenticated session token."""
-    from app.services.auth_service import register_patient, login
+    from app.services.auth_service import login, register_patient
 
     unique_suffix = uuid.uuid4().hex[:8]
     email = f"test.patient.{unique_suffix}@example.com"
@@ -147,7 +143,7 @@ async def integration_patient_user(integration_engine) -> dict:
 @pytest_asyncio.fixture(loop_scope="function")
 async def integration_doctor_user(integration_engine) -> dict:
     """Create a doctor and return an authenticated session token."""
-    from app.services.auth_service import register_doctor, login
+    from app.services.auth_service import login, register_doctor
 
     unique_suffix = uuid.uuid4().hex[:8]
     email = f"test.doctor.{unique_suffix}@example.com"

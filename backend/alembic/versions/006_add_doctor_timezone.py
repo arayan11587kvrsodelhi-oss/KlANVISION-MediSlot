@@ -4,8 +4,10 @@ Revision ID: 006_add_doctor_timezone
 Revises: add_exclusion_constraint
 Create Date: 2026-11-18
 """
-from alembic import op
+
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "006_add_doctor_timezone"
 down_revision = "add_exclusion_constraint"

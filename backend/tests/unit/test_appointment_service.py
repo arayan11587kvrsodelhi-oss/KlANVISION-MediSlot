@@ -1,12 +1,13 @@
 """Unit tests for appointment service."""
 
-import pytest
 from datetime import date
+
+import pytest
 
 from app.services.appointment_service import (
     AppointmentServiceError,
-    validate_availability_time_slot,
     calculate_end_time,
+    validate_availability_time_slot,
 )
 
 
@@ -48,7 +49,7 @@ class TestCalculateEndTime:
         assert t.minute == 15
 
     def test_crosses_day_boundary(self):
-        import datetime
+
         d, t = calculate_end_time("2024-06-15", "23:45", 30)
         assert t.hour == 0
         assert t.minute == 15

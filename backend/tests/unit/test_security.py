@@ -1,11 +1,17 @@
 """Unit tests for security utilities."""
 
 import os
-import pytest
 from datetime import timedelta
-from unittest.mock import patch
 
-from app.core.security import hash_password, verify_password, generate_csrf_token, generate_session_token, refresh_session_token
+import pytest
+
+from app.core.security import (
+    generate_csrf_token,
+    generate_session_token,
+    hash_password,
+    refresh_session_token,
+    verify_password,
+)
 
 
 class TestPasswordHashing:
@@ -53,13 +59,16 @@ class TestJWT:
     @pytest.fixture(autouse=True)
     def _setup_env(self):
         os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://x:x@localhost/x")
-        os.environ.setdefault("SECRET_KEY", "test-secret-key-at-least-32-characters-long-for-testing-purposes")
+        os.environ.setdefault(
+            "SECRET_KEY", "test-secret-key-at-least-32-characters-long-for-testing-purposes"
+        )
 
     def test_create_and_decode_access_token(self):
-        from functools import lru_cache as _lc
         from app.core.config import get_settings
+
         get_settings.cache_clear()
         from app.core.security import create_access_token, decode_access_token
+
         data = {"sub": "user-id-123", "role": "patient"}
         token = create_access_token(data)
         decoded = decode_access_token(token)
@@ -69,15 +78,19 @@ class TestJWT:
 
     def test_decode_invalid_token(self):
         from app.core.config import get_settings
+
         get_settings.cache_clear()
         from app.core.security import decode_access_token
+
         result = decode_access_token("invalid.token.here")
         assert result is None
 
     def test_expired_token(self):
         from app.core.config import get_settings
+
         get_settings.cache_clear()
         from app.core.security import create_access_token, decode_access_token
+
         data = {"sub": "user-123"}
         token = create_access_token(data, expires_delta=timedelta(seconds=-1))
         result = decode_access_token(token)

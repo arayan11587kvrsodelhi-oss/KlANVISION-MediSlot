@@ -1,12 +1,14 @@
 """Middleware configurations."""
 
+import secrets
 from datetime import timedelta
 
-from app.core.config import get_settings
-from fastapi import Request, Response
+from fastapi import Request, Response, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
+
+from app.core.config import get_settings
 
 
 class CsrfProtectionMiddleware(BaseHTTPMiddleware):
@@ -34,14 +36,12 @@ class CsrfProtectionMiddleware(BaseHTTPMiddleware):
         csrf_cookie = request.cookies.get(csrf_cookie_name)
 
         # Check if this is an auth endpoint (exempt from CSRF validation)
-        is_auth_request = any(
-            request.url.path.startswith(p) for p in self.AUTH_EXEMPT_PATHS
-        )
+        is_auth_request = any(request.url.path.startswith(p) for p in self.AUTH_EXEMPT_PATHS)
 
         # For safe methods, just set/generate the CSRF token
         if request.method in ("GET", "HEAD", "OPTIONS"):
             response = await call_next(request)
-            if response.status_code == 200 and not is_auth_request:
+            if response.status_code == status.HTTP_200_OK and not is_auth_request:
                 token = csrf_cookie or _generate_csrf_token()
                 response.set_cookie(
                     key=csrf_cookie_name,
@@ -71,5 +71,4 @@ class CsrfProtectionMiddleware(BaseHTTPMiddleware):
 
 def _generate_csrf_token() -> str:
     """Generate a cryptographically secure CSRF token."""
-    import secrets
     return secrets.token_urlsafe(64)

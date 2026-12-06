@@ -33,7 +33,7 @@ class AppointmentCreate(BaseModel):
     date: Annotated[date, Field(description="YYYY-MM-DD format in UTC")]
     time: Annotated[time, Field(description="HH:MM format")]
     reason: Annotated[str, Field(min_length=3, max_length=500, description="Reason for visit")]
-    
+
     @field_validator("reason")
     @classmethod
     def validate_reason(cls, v: str) -> str:
@@ -63,9 +63,13 @@ class AvailabilityDay(BaseModel):
 
 
 class AvailabilityInput(BaseModel):
-    availability: Annotated[list[AvailabilityDay], Field(min_length=1, description="At least one working day required")]
+    availability: Annotated[
+        list[AvailabilityDay], Field(min_length=1, description="At least one working day required")
+    ]
     slot_minutes: Annotated[int, Field(ge=5, le=240, default=30)]
-    unavailable_dates: Annotated[list[str], Field(default_factory=list, description="Dates in YYYY-MM-DD format")]
+    unavailable_dates: Annotated[
+        list[str], Field(default_factory=list, description="Dates in YYYY-MM-DD format")
+    ]
 
 
 class StatusEventSchema(BaseModel):

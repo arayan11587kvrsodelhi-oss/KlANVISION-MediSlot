@@ -1,13 +1,14 @@
 """Patient management routes."""
 
-from fastapi import APIRouter, HTTPException, Request, Depends
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.user import User, UserRole
-from app.db.session import get_session
-from app.schemas.base import BaseResponse
+
 from app.core.dependencies import get_current_user
-from app.services.appointment_service import book_appointment
+from app.db.session import get_session_factory
+from app.models.appointment import Appointment
+from app.models.user import PatientProfile, SavedDoctor, User, UserRole
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
 
@@ -40,14 +41,12 @@ async def update_my_profile(
     phone = body.get("phone")
     date_of_birth = body.get("date_of_birth")
 
-    from app.db.session import get_session_factory as get_sf
-    from app.models.user import PatientProfile
-    from datetime import datetime
-
-    sf = get_sf()
+    sf = get_session_factory()
     async with sf() as session:
         # Get the patient profile through the authenticated user
-        result = await session.execute(select(PatientProfile).where(PatientProfile.user_id == user.id))
+        result = await session.execute(
+            select(PatientProfile).where(PatientProfile.user_id == user.id)
+        )
         patient = result.scalar_one_or_none()
         if not patient:
             raise HTTPException(status_code=404, detail="Patient profile not found")
@@ -65,11 +64,17 @@ async def update_my_profile(
                 else:
                     patient.date_of_birth = date_of_birth
             except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid date format; expected YYYY-MM-DD")
+                raise HTTPException(
+                    status_code=400, detail="Invalid date format; expected YYYY-MM-DD"
+                ) from None
 
         await session.commit()
 
-    return {"full_name": patient.name, "phone": patient.phone, "date_of_birth": patient.date_of_birth.isoformat() if patient.date_of_birth else None}
+    return {
+        "full_name": patient.name,
+        "phone": patient.phone,
+        "date_of_birth": patient.date_of_birth.isoformat() if patient.date_of_birth else None,
+    }
 
 
 @router.get("/me/appointments", summary="My appointments")
@@ -78,14 +83,12 @@ async def get_my_appointments(user: User = Depends(get_current_user)):
     if user.role != UserRole.PATIENT:
         raise HTTPException(status_code=403, detail="Patient role required")
 
-    from app.db.session import get_session_factory as get_sf
-    from app.models.user import PatientProfile
-    from app.models.appointment import Appointment
-
-    sf = get_sf()
+    sf = get_session_factory()
     async with sf() as session:
         # Get patient profile first
-        result = await session.execute(select(PatientProfile).where(PatientProfile.user_id == user.id))
+        result = await session.execute(
+            select(PatientProfile).where(PatientProfile.user_id == user.id)
+        )
         patient = result.scalar_one_or_none()
         if not patient:
             return {"appointments": []}
@@ -101,9 +104,9 @@ async def get_my_appointments(user: User = Depends(get_current_user)):
                 {
                     "id": str(a.id),
                     "doctor_id": str(a.doctor_id),
-                    "date": a.date.isoformat() if hasattr(a.date, 'isoformat') else str(a.date),
+                    "date": a.date.isoformat() if hasattr(a.date, "isoformat") else str(a.date),
                     "time": str(a.appointment_time) if a.appointment_time else "unknown",
-                    "status": a.status.value if hasattr(a.status, 'value') else str(a.status),
+                    "status": a.status.value if hasattr(a.status, "value") else str(a.status),
                     "reason": a.reason or "",
                 }
                 for a in appointments
@@ -120,33 +123,30 @@ async def save_doctor(
     if user.role != UserRole.PATIENT:
         raise HTTPException(status_code=403, detail="Patient role required")
 
-    from app.db.session import get_session_factory as get_sf
-    from app.models.user import SavedDoctor, PatientProfile, DoctorProfile, User as UserModel
-
-    sf = get_sf()
+    sf = get_session_factory()
     async with sf() as session:
         # Get the patient profile
-        result = await session.execute(select(PatientProfile).where(PatientProfile.user_id == user.id))
+        result = await session.execute(
+            select(PatientProfile).where(PatientProfile.user_id == user.id)
+        )
         patient = result.scalar_one_or_none()
         if not patient:
             raise HTTPException(status_code=404, detail="Patient profile not found")
 
         # Check if already saved
-        existing = (await session.execute(
-            select(SavedDoctor).where(
-                SavedDoctor.patient_id == patient.id,
-                SavedDoctor.doctor_id == doctor_id
+        existing = (
+            await session.execute(
+                select(SavedDoctor).where(
+                    SavedDoctor.patient_id == patient.id, SavedDoctor.doctor_id == doctor_id
+                )
             )
-        )).scalar_one_or_none()
+        ).scalar_one_or_none()
 
         if existing:
             raise HTTPException(status_code=409, detail="Doctor already saved")
 
         # Save the doctor
-        saved = SavedDoctor(
-            patient_id=patient.id,
-            doctor_id=doctor_id
-        )
+        saved = SavedDoctor(patient_id=patient.id, doctor_id=doctor_id)
         session.add(saved)
         await session.commit()
 
@@ -162,23 +162,21 @@ async def unsave_doctor(
     if user.role != UserRole.PATIENT:
         raise HTTPException(status_code=403, detail="Patient role required")
 
-    from app.db.session import get_session_factory as get_sf
-    from app.models.user import SavedDoctor, PatientProfile
-
-    sf = get_sf()
+    sf = get_session_factory()
     async with sf() as session:
         # Get the patient profile
-        result = await session.execute(select(PatientProfile).where(PatientProfile.user_id == user.id))
+        result = await session.execute(
+            select(PatientProfile).where(PatientProfile.user_id == user.id)
+        )
         patient = result.scalar_one_or_none()
         if not patient:
             raise HTTPException(status_code=404, detail="Patient profile not found")
 
         # Remove the saved doctor
         await session.execute(
-            select(SavedDoctor).where(
-                SavedDoctor.patient_id == patient.id,
-                SavedDoctor.doctor_id == doctor_id
-            ).delete()
+            select(SavedDoctor)
+            .where(SavedDoctor.patient_id == patient.id, SavedDoctor.doctor_id == doctor_id)
+            .delete()
         )
         await session.commit()
 

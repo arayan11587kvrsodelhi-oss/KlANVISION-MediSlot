@@ -8,12 +8,11 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
-from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers, UploadFile
 
 from app.api.v1.admin.routes import router as admin_router
 from app.core.dependencies import require_admin
-from app.models.user import DoctorApplication, DoctorInvitation, DoctorProfile, User
+from app.models.user import DoctorInvitation, DoctorProfile, User
 from app.services import auth_service, doctor_application_files, outbox
 from app.services.doctor_application_files import StoredDocument
 from app.services.email_service import EmailDeliveryError
@@ -149,14 +148,10 @@ async def test_application_submission_persists_records_and_emails_private_token(
     )
 
     application = next(
-        item
-        for item in session.added
-        if isinstance(item, auth_service.DoctorApplication)
+        item for item in session.added if isinstance(item, auth_service.DoctorApplication)
     )
     saved_documents = [
-        item
-        for item in session.added
-        if isinstance(item, auth_service.DoctorApplicationDocument)
+        item for item in session.added if isinstance(item, auth_service.DoctorApplicationDocument)
     ]
     assert application.email == "doctor@example.com"
     emailed_token = sent[0][0][2].split("header:\n", 1)[1].splitlines()[0]
@@ -166,10 +161,7 @@ async def test_application_submission_persists_records_and_emails_private_token(
     assert "status_token" not in result
     assert result["notification_queued"] is True
     assert session.commit_count == 1
-    # Idempotency key is attached so a retried delivery is de-duplicable.
-    assert sent[0][1]["headers"]["Idempotency-Key"] == (
-        f"application-received:{application.id}"
-    )
+    assert sent[0][1]["headers"]["Idempotency-Key"] == (f"application-received:{application.id}")
 
 
 @pytest.mark.asyncio
@@ -230,9 +222,7 @@ async def test_application_submission_rejects_duplicate_active_application(
 async def test_application_submission_rejects_previously_approved_registration(
     monkeypatch,
 ):
-    session = _Session(
-        [None, None, SimpleNamespace(id=uuid4())]
-    )
+    session = _Session([None, None, SimpleNamespace(id=uuid4())])
     _install_session(monkeypatch, session)
 
     with pytest.raises(ValueError, match="non-rejected application"):
@@ -271,10 +261,13 @@ async def test_applicant_status_requires_matching_unexpired_access_token(monkeyp
     )
     _install_session(monkeypatch, _Session([application, application]))
 
-    assert await auth_service.get_doctor_application_status(
-        str(application.id),
-        "somebody-elses-token",
-    ) is None
+    assert (
+        await auth_service.get_doctor_application_status(
+            str(application.id),
+            "somebody-elses-token",
+        )
+        is None
+    )
 
     result = await auth_service.get_doctor_application_status(
         str(application.id),
@@ -300,10 +293,13 @@ async def test_application_status_token_expiry_is_enforced(monkeypatch):
     )
     _install_session(monkeypatch, _Session([application]))
 
-    assert await auth_service.get_doctor_application_status(
-        str(application.id),
-        "expired-token",
-    ) is None
+    assert (
+        await auth_service.get_doctor_application_status(
+            str(application.id),
+            "expired-token",
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -325,7 +321,6 @@ async def test_request_information_moves_under_review_application(monkeypatch):
     assert application.admin_reviewer_id == reviewer_id
     assert len(sent) == 1
     assert session.commit_count == 1
-    # Post-commit delivery: the transition is committed before mail is attempted.
     assert result["notification_queued"] is True
 
 
@@ -434,7 +429,6 @@ async def test_credential_verification_records_reviewer_and_propagates(
     assert application.credentials_reviewed_at is not None
     assert profile.credentials_verified is True
     assert profile.credentials_verified_by == reviewer_id
-    # Revocation of bookability is the profile's job; account state is untouched.
     assert profile.is_active is False
     assert result["credentials_verified"] is True
     assert result["credentials_reviewer_id"] == str(reviewer_id)
@@ -481,8 +475,6 @@ async def test_applicant_can_submit_requested_corrections(monkeypatch):
     assert session.commit_count == 1
 
 
-
-
 @pytest.mark.asyncio
 async def test_approval_creates_inactive_doctor_and_only_stores_token_hash(monkeypatch):
     application = _application()
@@ -499,16 +491,11 @@ async def test_approval_creates_inactive_doctor_and_only_stores_token_hash(monke
     )
 
     user = next(item for item in session.added if isinstance(item, User))
-    profile = next(
-        item for item in session.added if isinstance(item, DoctorProfile)
-    )
-    invitation = next(
-        item for item in session.added if isinstance(item, DoctorInvitation)
-    )
+    profile = next(item for item in session.added if isinstance(item, DoctorProfile))
+    invitation = next(item for item in session.added if isinstance(item, DoctorInvitation))
     assert user.is_active is False
     assert profile.is_active is False
     assert profile.user_id == user.id
-    # Verification decision and its audit trail are carried onto the profile.
     assert profile.credentials_verified is True
     assert profile.credentials_verified_by == application.credentials_reviewer_id
     assert profile.credentials_verified_at == application.credentials_reviewed_at
@@ -541,7 +528,6 @@ async def test_approval_requires_attributable_verification(monkeypatch):
     """A verified flag with no reviewer/timestamp is not auditable clearance."""
     application = _application()
     application.credentials_verified = True
-    # reviewer id and reviewed_at deliberately left unset
     session = _Session([application])
     _install_session(monkeypatch, session)
 
@@ -591,15 +577,11 @@ async def test_approval_commits_even_if_activation_email_fails(monkeypatch):
         uuid4(),
     )
 
-    # Committed exactly once, never rolled back by the mail outage.
     assert session.commit_count == 1
     assert session.rollback_count == 0
     assert result["status"] == "approved"
     assert result["notification_queued"] is False
-    invitation = next(
-        item for item in session.added if isinstance(item, DoctorInvitation)
-    )
-    # The invitation survives the outage, so the activation link can be re-issued.
+    invitation = next(item for item in session.added if isinstance(item, DoctorInvitation))
     assert invitation.used is False
 
 
@@ -630,14 +612,16 @@ async def test_activation_is_expiring_and_single_use(monkeypatch):
     application = _application(status="approved")
     application.user_id = user.id
     application.activated_at = None
-    # The application is the authoritative record of the administrator decision;
-    # activation derives bookability from it.
     application.credentials_verified = True
     application.credentials_reviewer_id = uuid4()
     application.credentials_reviewed_at = datetime.now(UTC)
     session = _Session([invitation, profile, user, application])
     _install_session(monkeypatch, session)
-    monkeypatch.setattr(auth_service, "hash_password", lambda password: "argon2-hash")
+    monkeypatch.setattr(
+        auth_service,
+        "hash_password",
+        lambda _: "argon2-hash",
+    )
 
     result = await auth_service.activate_doctor_account(
         "one-time-token",
@@ -652,7 +636,6 @@ async def test_activation_is_expiring_and_single_use(monkeypatch):
     assert profile.credentials_verified_by == application.credentials_reviewer_id
     assert result["bookable"] is True
     assert invitation.used is True
-    # Activation timestamp recorded for the audit trail.
     assert application.activated_at is not None
 
     replay_session = _Session([invitation])
@@ -690,14 +673,17 @@ async def test_activation_without_verification_keeps_doctor_unbookable(monkeypat
     )
     session = _Session([invitation, profile, user, None])
     _install_session(monkeypatch, session)
-    monkeypatch.setattr(auth_service, "hash_password", lambda password: "argon2-hash")
+    monkeypatch.setattr(
+        auth_service,
+        "hash_password",
+        lambda _: "argon2-hash",
+    )
 
     result = await auth_service.activate_doctor_account(
         "unverified-token",
         "new-secure-password",
     )
 
-    # Account works; profile stays out of listings and booking.
     assert user.is_active is True
     assert user.password_hash == "argon2-hash"
     assert profile.is_active is False
@@ -709,11 +695,7 @@ async def test_activation_without_verification_keeps_doctor_unbookable(monkeypat
 
 @pytest.mark.asyncio
 async def test_verification_after_activation_enables_bookability(monkeypatch):
-    """Ordering variant: activate first, verify later.
-
-    Activation alone leaves the profile inactive; the later administrator
-    verification flips the profile without touching the doctor's account state.
-    """
+    """Verification after activation must not activate the profile automatically."""
     application = _application(status="approved")
     application.user_id = uuid4()
     application.documents = [
@@ -739,7 +721,6 @@ async def test_verification_after_activation_enables_bookability(monkeypatch):
 
     assert profile.credentials_verified is True
     assert profile.credentials_verified_by == reviewer_id
-    # Still not bookable: the profile must be explicitly activated afterwards.
     assert profile.is_active is False
 
 
@@ -768,7 +749,11 @@ async def test_activation_rejects_expired_token(monkeypatch):
 async def test_activation_rejects_unknown_token(monkeypatch):
     session = _Session([None])
     _install_session(monkeypatch, session)
-    monkeypatch.setattr(auth_service, "hash_password", lambda password: "argon2-hash")
+    monkeypatch.setattr(
+        auth_service,
+        "hash_password",
+        lambda _: "argon2-hash",
+    )
 
     with pytest.raises(ValueError, match="Invalid or expired"):
         await auth_service.activate_doctor_account(
@@ -816,9 +801,7 @@ async def test_pdf_upload_is_validated_and_stored_with_random_private_name(
     assert stored.storage_filename.endswith(".pdf")
     assert stored.storage_filename != "resume.pdf"
     assert len(stored.sha256) == 64
-    assert doctor_application_files.resolve_stored_document(
-        stored.storage_filename
-    ).is_file()
+    assert doctor_application_files.resolve_stored_document(stored.storage_filename).is_file()
 
 
 @pytest.mark.asyncio

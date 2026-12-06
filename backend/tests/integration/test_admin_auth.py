@@ -1,4 +1,3 @@
-
 """Integration tests for admin-only authorization on /api/v1/admin/* endpoints."""
 
 import pytest
@@ -42,9 +41,7 @@ class TestAdminAuth:
     ]
 
     @pytest.mark.asyncio
-    async def test_unauthenticated_cannot_access_admin_endpoints(
-        self, unauthenticated_client
-    ):
+    async def test_unauthenticated_cannot_access_admin_endpoints(self, unauthenticated_client):
         """Unauthenticated users must receive 401 on admin endpoints."""
 
         endpoints = self.ADMIN_READ_ENDPOINTS + [
@@ -69,11 +66,7 @@ class TestAdminAuth:
     ):
         """Patients must receive 403 on admin endpoints."""
 
-        headers = {
-            "Authorization": (
-                f"Bearer {integration_patient_user['session_token']}"
-            )
-        }
+        headers = {"Authorization": (f"Bearer {integration_patient_user['session_token']}")}
 
         for method, path in self.ADMIN_READ_ENDPOINTS:
             response = await auth_client.request(
@@ -95,11 +88,7 @@ class TestAdminAuth:
     ):
         """Doctors must receive 403 on admin endpoints."""
 
-        headers = {
-            "Authorization": (
-                f"Bearer {integration_doctor_user['session_token']}"
-            )
-        }
+        headers = {"Authorization": (f"Bearer {integration_doctor_user['session_token']}")}
 
         for method, path in self.ADMIN_READ_ENDPOINTS:
             response = await auth_client.request(
@@ -121,11 +110,7 @@ class TestAdminAuth:
     ):
         """Admins must receive 200 on authorized admin read endpoints."""
 
-        headers = {
-            "Authorization": (
-                f"Bearer {integration_admin_user['session_token']}"
-            )
-        }
+        headers = {"Authorization": (f"Bearer {integration_admin_user['session_token']}")}
 
         for method, path in self.ADMIN_READ_ENDPOINTS:
             response = await auth_client.request(

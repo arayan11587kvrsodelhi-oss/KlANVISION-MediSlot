@@ -15,7 +15,7 @@ Affected API:
 - Re-exports all public symbols from app.core.safety
 - DatabaseSafetyError, _ALLOWED_PG_DBS, _PG_HOST, _PG_PORT, _PG_DRIVER,
   _EXPECTED_PG_MAJOR_VERSION, validate_* functions, build_test_database_url,
-  get_test_database_url
+  build_migration_test_database_url(), get_migration_test_database_url()
 """
 
 # Re-export everything from the canonical location so existing import paths
@@ -28,17 +28,20 @@ from app.core.safety import (  # noqa: F401
     _PG_HOST,
     _PG_PORT,
     _PG_USER,
+    MIGRATION_TEST_DATABASE_NAME,
     DatabaseSafetyError,
+    _parse_database_url,
+    build_migration_test_database_url,
     build_test_database_url,
-    get_test_database_url,
+    get_migration_test_database_url,
     get_safe_test_database_url,
+    get_test_database_url,
     validate_db_name,
     validate_disposable_confirmation,
     validate_driver,
     validate_host_port,
     validate_password,
     validate_pg_version,
-    _parse_database_url,
 )
 
 

@@ -9,32 +9,29 @@ Uses centralized db_safety module for all validation.
 
 import os
 import sys
-import re
-from enum import Enum
 from dataclasses import dataclass
-from typing import Optional
+from enum import Enum
 
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL
 
 # Import centralized safety functions
 from tests.db_safety import (
-    validate_db_name,
-    validate_host_port,
-    validate_password,
-    validate_pg_version,
-    validate_disposable_confirmation,
-    DatabaseSafetyError,
-    _ALLOWED_PG_DBS,
     _PG_HOST,
     _PG_PORT,
     _PG_USER,
-    _EXPECTED_PG_MAJOR_VERSION,
+    DatabaseSafetyError,
+    validate_db_name,
+    validate_disposable_confirmation,
+    validate_host_port,
+    validate_password,
+    validate_pg_version,
 )
 
 
 class MigrationState(Enum):
     """Database migration state classifications."""
+
     EMPTY_DATABASE = "EMPTY_DATABASE"
     CLEAN_001 = "CLEAN_001"
     AT_ADD_EXCLUSION = "AT_ADD_EXCLUSION"
@@ -51,16 +48,17 @@ class MigrationState(Enum):
 @dataclass
 class DetectionResult:
     """Result of migration state detection."""
+
     state: MigrationState
     alembic_revisions: list[str]
     alembic_row_count: int
     exclusion_constraint_exists: bool
-    exclusion_constraint_definition: Optional[str]
+    exclusion_constraint_definition: str | None
     exclusion_constraint_correct: bool
     overlap_count: int
     overlap_sample: list[dict]
-    pg_version: Optional[int]
-    pg_version_string: Optional[str]
+    pg_version: int | None
+    pg_version_string: str | None
     schema_tables: list[str]
     required_tables_present: bool
     required_columns_present: bool
@@ -107,8 +105,7 @@ def get_expected_exclusion_constraint_def() -> str:
 
 def normalize_constraint_def(definition: str) -> str:
     """Normalize constraint definition for comparison."""
-    normalized = " ".join(definition.split())
-    return normalized
+    return " ".join(definition.split())
 
 
 def build_connection_url(password: str, database: str) -> str:
@@ -128,6 +125,153 @@ def build_connection_url(password: str, database: str) -> str:
 def validate_connection_params(host: str, port: int) -> tuple[str, int]:
     """Validate that host and port match the expected test configuration."""
     return validate_host_port(host, port)
+
+
+def _inspect_pg_version(conn, errors: list[str]) -> tuple[int | None, str | None]:
+    """Inspect and validate the PostgreSQL major version."""
+    try:
+        version_result = conn.execute(text("SELECT version()")).scalar()
+        return validate_pg_version(version_result), version_result
+    except DatabaseSafetyError as e:
+        errors.append(f"PostgreSQL version validation failed: {e}")
+        return None, version_result
+    except Exception as e:
+        errors.append(f"Failed to get PostgreSQL version: {e}")
+        return None, None
+
+
+def _inspect_schema_structure(engine, errors: list[str]) -> tuple[list[str], bool, bool]:
+    """Inspect table names and required appointment columns."""
+    schema_tables: list[str] = []
+    inspector = None
+    try:
+        inspector = inspect(engine)
+        schema_tables = inspector.get_table_names()
+    except Exception as e:
+        errors.append(f"Failed to inspect schema tables: {e}")
+
+    required_tables = {"users", "doctor_profiles", "patient_profiles", "appointments"}
+    required_tables_present = required_tables.issubset(set(schema_tables))
+
+    required_columns_present = False
+    if inspector is not None and "appointments" in schema_tables:
+        try:
+            columns = inspector.get_columns("appointments")
+            column_names = {c["name"] for c in columns}
+            required_columns = {
+                "id",
+                "doctor_id",
+                "patient_id",
+                "starts_at",
+                "ends_at",
+                "status",
+            }
+            required_columns_present = required_columns.issubset(column_names)
+        except Exception as e:
+            errors.append(f"Failed to inspect appointments columns: {e}")
+
+    return schema_tables, required_tables_present, required_columns_present
+
+
+def _inspect_btree_gist(conn, errors: list[str]) -> bool:
+    """Check whether the btree_gist extension is installed."""
+    try:
+        ext_result = conn.execute(
+            text("SELECT 1 FROM pg_extension WHERE extname = 'btree_gist'")
+        ).scalar()
+    except Exception as e:
+        errors.append(f"Failed to check btree_gist extension: {e}")
+        return False
+    return ext_result is not None
+
+
+def _inspect_alembic_version(
+    conn,
+    has_alembic_version: bool,
+    errors: list[str],
+) -> tuple[int, list[str]]:
+    """Read Alembic version rows when alembic_version exists."""
+    if not has_alembic_version:
+        return 0, []
+    try:
+        version_rows = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
+        return len(version_rows), [row[0] for row in version_rows]
+    except Exception as e:
+        errors.append(f"Failed to read alembic_version table: {e}")
+        return 0, []
+
+
+def _inspect_exclusion_constraint(
+    conn,
+    errors: list[str],
+    warnings: list[str],
+) -> tuple[bool, str | None, bool]:
+    """Check presence and definition of no_overlapping_appointments constraint."""
+    try:
+        constraint_rows = conn.execute(
+            text("""
+            SELECT conname, pg_get_constraintdef(oid)
+            FROM pg_constraint
+            WHERE conname = 'no_overlapping_appointments'
+              AND conrelid = 'appointments'::regclass
+        """)
+        ).fetchall()
+    except Exception as e:
+        errors.append(f"Failed to check exclusion constraint: {e}")
+        return False, None, False
+
+    if not constraint_rows:
+        return False, None, False
+
+    actual_def = constraint_rows[0][1]
+    expected_def = get_expected_exclusion_constraint_def()
+    is_correct = normalize_constraint_def(actual_def) == normalize_constraint_def(expected_def)
+    if not is_correct:
+        warnings.append(
+            f"Exclusion constraint definition mismatch. Expected: {expected_def}, Got: {actual_def}"
+        )
+    return True, actual_def, is_correct
+
+
+def _inspect_overlaps(conn, errors: list[str]) -> tuple[int, list[dict]]:
+    """Check for overlapping active appointments."""
+    try:
+        overlap_rows = conn.execute(
+            text("""
+            WITH active AS (
+                SELECT id, doctor_id, starts_at, ends_at
+                FROM appointments
+                WHERE status IN ('Scheduled', 'Rescheduled')
+            )
+            SELECT a1.doctor_id, a1.id as appt_1, a2.id as appt_2,
+                   a1.starts_at, a1.ends_at,
+                   a2.starts_at as starts_at_2, a2.ends_at as ends_at_2
+            FROM active a1
+            JOIN active a2
+                ON a1.doctor_id = a2.doctor_id
+                AND a1.id < a2.id
+                AND a1.starts_at < a2.ends_at
+                AND a2.starts_at < a1.ends_at
+            LIMIT 10
+        """)
+        ).fetchall()
+    except Exception as e:
+        errors.append(f"Failed to check for overlaps: {e}")
+        return 0, []
+
+    overlap_sample = [
+        {
+            "doctor_id": str(row.doctor_id),
+            "appt_1": str(row.appt_1),
+            "appt_2": str(row.appt_2),
+            "starts_at": row.starts_at.isoformat() if row.starts_at else None,
+            "ends_at": row.ends_at.isoformat() if row.ends_at else None,
+            "starts_at_2": row.starts_at_2.isoformat() if row.starts_at_2 else None,
+            "ends_at_2": row.ends_at_2.isoformat() if row.ends_at_2 else None,
+        }
+        for row in overlap_rows
+    ]
+    return len(overlap_rows), overlap_sample
 
 
 def detect_migration_state(password: str, database: str) -> DetectionResult:
@@ -152,143 +296,44 @@ def detect_migration_state(password: str, database: str) -> DetectionResult:
 
     engine = create_engine(sync_url, pool_pre_ping=True)
 
-    alembic_revisions = []
+    alembic_revisions: list[str] = []
     alembic_row_count = 0
     exclusion_constraint_exists = False
-    exclusion_constraint_definition = None
+    exclusion_constraint_definition: str | None = None
     exclusion_constraint_correct = False
     overlap_count = 0
-    overlap_sample = []
-    pg_version = None
-    pg_version_string = None
-    schema_tables = []
+    overlap_sample: list[dict] = []
+    pg_version: int | None = None
+    pg_version_string: str | None = None
+    schema_tables: list[str] = []
     required_tables_present = False
     required_columns_present = False
     btree_gist_extension_present = False
-    errors = []
-    warnings = []
+    has_alembic_version = False
+    errors: list[str] = []
+    warnings: list[str] = []
 
     try:
         with engine.connect() as conn:
-            # 1. Get PostgreSQL version - HARD FAILURE on mismatch
-            try:
-                version_result = conn.execute(text("SELECT version()")).scalar()
-                pg_version_string = version_result
-                pg_version = validate_pg_version(version_result)
-            except DatabaseSafetyError as e:
-                errors.append(f"PostgreSQL version validation failed: {e}")
-            except Exception as e:
-                errors.append(f"Failed to get PostgreSQL version: {e}")
-
-            # 2. Get schema tables
-            try:
-                inspector = inspect(engine)
-                schema_tables = inspector.get_table_names()
-            except Exception as e:
-                errors.append(f"Failed to inspect schema tables: {e}")
-
-            # 3. Verify required tables exist
-            required_tables = {"users", "doctor_profiles", "patient_profiles", "appointments"}
-            required_tables_present = required_tables.issubset(set(schema_tables))
-
-            # 4. Verify required columns on appointments table
-            if "appointments" in schema_tables:
-                try:
-                    columns = inspector.get_columns("appointments")
-                    column_names = {c["name"] for c in columns}
-                    required_columns = {"id", "doctor_id", "patient_id", "starts_at", "ends_at", "status"}
-                    required_columns_present = required_columns.issubset(column_names)
-                except Exception as e:
-                    errors.append(f"Failed to inspect appointments columns: {e}")
-
-            # 5. Check btree_gist extension
-            try:
-                ext_result = conn.execute(text("""
-                    SELECT 1 FROM pg_extension WHERE extname = 'btree_gist'
-                """)).scalar()
-                btree_gist_extension_present = ext_result is not None
-            except Exception as e:
-                errors.append(f"Failed to check btree_gist extension: {e}")
-
-            # 6. Check alembic_version table
+            pg_version, pg_version_string = _inspect_pg_version(conn, errors)
+            schema_tables, required_tables_present, required_columns_present = (
+                _inspect_schema_structure(engine, errors)
+            )
+            btree_gist_extension_present = _inspect_btree_gist(conn, errors)
             has_alembic_version = "alembic_version" in schema_tables
-            if has_alembic_version:
-                try:
-                    version_rows = conn.execute(
-                        text("SELECT version_num FROM alembic_version")
-                    ).fetchall()
-                    alembic_row_count = len(version_rows)
-                    alembic_revisions = [row[0] for row in version_rows]
-                except Exception as e:
-                    errors.append(f"Failed to read alembic_version table: {e}")
-
-            # 7. Check exclusion constraint
-            try:
-                constraint_rows = conn.execute(text("""
-                    SELECT conname, pg_get_constraintdef(oid)
-                    FROM pg_constraint
-                    WHERE conname = 'no_overlapping_appointments'
-                      AND conrelid = 'appointments'::regclass
-                """)).fetchall()
-
-                if constraint_rows:
-                    exclusion_constraint_exists = True
-                    exclusion_constraint_definition = constraint_rows[0][1]
-                    expected_def = get_expected_exclusion_constraint_def()
-                    normalized_actual = normalize_constraint_def(exclusion_constraint_definition)
-                    normalized_expected = normalize_constraint_def(expected_def)
-                    exclusion_constraint_correct = (normalized_actual == normalized_expected)
-                    if not exclusion_constraint_correct:
-                        warnings.append(
-                            f"Exclusion constraint definition mismatch. "
-                            f"Expected: {expected_def}, Got: {exclusion_constraint_definition}"
-                        )
-                else:
-                    exclusion_constraint_exists = False
-                    exclusion_constraint_definition = None
-                    exclusion_constraint_correct = False
-            except Exception as e:
-                errors.append(f"Failed to check exclusion constraint: {e}")
-
-            # 8. Check for existing overlaps
-            try:
-                overlap_rows = conn.execute(text("""
-                    WITH active AS (
-                        SELECT id, doctor_id, starts_at, ends_at
-                        FROM appointments
-                        WHERE status IN ('Scheduled', 'Rescheduled')
-                    )
-                    SELECT a1.doctor_id, a1.id as appt_1, a2.id as appt_2,
-                           a1.starts_at, a1.ends_at, a2.starts_at as starts_at_2, a2.ends_at as ends_at_2
-                    FROM active a1
-                    JOIN active a2
-                        ON a1.doctor_id = a2.doctor_id
-                        AND a1.id < a2.id
-                        AND a1.starts_at < a2.ends_at
-                        AND a2.starts_at < a1.ends_at
-                    LIMIT 10
-                """)).fetchall()
-
-                overlap_count = len(overlap_rows)
-                overlap_sample = [
-                    {
-                        "doctor_id": str(row.doctor_id),
-                        "appt_1": str(row.appt_1),
-                        "appt_2": str(row.appt_2),
-                        "starts_at": row.starts_at.isoformat() if row.starts_at else None,
-                        "ends_at": row.ends_at.isoformat() if row.ends_at else None,
-                        "starts_at_2": row.starts_at_2.isoformat() if row.starts_at_2 else None,
-                        "ends_at_2": row.ends_at_2.isoformat() if row.ends_at_2 else None,
-                    }
-                    for row in overlap_rows
-                ]
-            except Exception as e:
-                errors.append(f"Failed to check for overlaps: {e}")
-
+            alembic_row_count, alembic_revisions = _inspect_alembic_version(
+                conn, has_alembic_version, errors
+            )
+            (
+                exclusion_constraint_exists,
+                exclusion_constraint_definition,
+                exclusion_constraint_correct,
+            ) = _inspect_exclusion_constraint(conn, errors, warnings)
+            overlap_count, overlap_sample = _inspect_overlaps(conn, errors)
     finally:
         engine.dispose()
 
-    # 9. Classify state
+    # Classify state
     state = classify_state(
         alembic_revisions=alembic_revisions,
         alembic_row_count=alembic_row_count,
@@ -323,7 +368,43 @@ def detect_migration_state(password: str, database: str) -> DetectionResult:
     )
 
 
-def classify_state(
+def _classify_missing_alembic(
+    has_alembic_version: bool, schema_tables: list[str]
+) -> MigrationState:
+    """Classify database state when alembic_version has zero rows."""
+    core_tables = {"users", "doctor_profiles", "patient_profiles", "appointments"}
+    if not has_alembic_version and not core_tables.intersection(set(schema_tables)):
+        return MigrationState.EMPTY_DATABASE
+    return MigrationState.UNKNOWN_STATE
+
+
+def _classify_by_revision(
+    revision: str | None,
+    *,
+    exclusion_constraint_exists: bool,
+    exclusion_constraint_correct: bool,
+) -> MigrationState:
+    """Classify state for known Alembic revisions once schema prerequisites pass."""
+    if revision == "001_initial":
+        if not exclusion_constraint_exists:
+            return MigrationState.CLEAN_001
+        if exclusion_constraint_correct:
+            return MigrationState.SCHEMA_DRIFT
+        return MigrationState.EXCLUSION_MALFORMED
+
+    known_constraint_revisions = {
+        "add_exclusion_constraint": MigrationState.AT_ADD_EXCLUSION,
+        "006_add_doctor_timezone": MigrationState.AT_DOCTOR_TIMEZONE,
+    }
+    expected_state = known_constraint_revisions.get(revision or "")
+    if expected_state is None:
+        return MigrationState.UNKNOWN_REVISION
+    if not exclusion_constraint_exists:
+        return MigrationState.EXCLUSION_MISSING
+    return expected_state if exclusion_constraint_correct else MigrationState.EXCLUSION_MALFORMED
+
+
+def classify_state(  # noqa: PLR0913, PLR0917 - explicit keyword contract tested by unit suite
     alembic_revisions: list[str],
     alembic_row_count: int,
     exclusion_constraint_exists: bool,
@@ -337,81 +418,31 @@ def classify_state(
     errors: list[str],
 ) -> MigrationState:
     """Classify the database state based on inspection results."""
-
-    # Critical errors prevent classification
     if errors:
         return MigrationState.UNKNOWN_STATE
 
-    # Handle Alembic version rows distinctly FIRST
     if alembic_row_count == 0:
-        # No alembic_version table (or table doesn't exist)
-        if not has_alembic_version:
-            # No alembic_version table at all
-            core_tables = {"users", "doctor_profiles", "patient_profiles", "appointments"}
-            if not core_tables.intersection(set(schema_tables)):
-                return MigrationState.EMPTY_DATABASE
-            else:
-                # Has core tables but no alembic version -> UNKNOWN_STATE
-                return MigrationState.UNKNOWN_STATE
-        # alembic_version table exists but has 0 rows -> UNKNOWN_STATE
-        return MigrationState.UNKNOWN_STATE
+        return _classify_missing_alembic(has_alembic_version, schema_tables)
 
-    elif alembic_row_count > 1:
+    if alembic_row_count > 1:
         return MigrationState.MULTIPLE_VERSION_ROWS
 
-    # Single alembic revision - now validate required schema objects
-    # Missing required schema objects -> UNKNOWN_STATE (cannot assess)
-    if not required_tables_present:
+    if (
+        not required_tables_present
+        or not required_columns_present
+        or not btree_gist_extension_present
+    ):
         return MigrationState.UNKNOWN_STATE
 
-    # Missing required columns -> UNKNOWN_STATE
-    if not required_columns_present:
-        return MigrationState.UNKNOWN_STATE
-
-    # Missing btree_gist extension -> UNKNOWN_STATE (constraint can't exist)
-    if not btree_gist_extension_present:
-        return MigrationState.UNKNOWN_STATE
-
-    elif alembic_row_count > 1:
-        return MigrationState.MULTIPLE_VERSION_ROWS
-
-    # Single alembic revision
-    revision = alembic_revisions[0] if alembic_revisions else None
-
-    # Check for existing overlaps first (blocks any constraint creation)
     if overlap_count > 0:
         return MigrationState.EXISTING_OVERLAPS
 
-    # Classify by revision
-    if revision == "001_initial":
-        if exclusion_constraint_exists:
-            if exclusion_constraint_correct:
-                return MigrationState.SCHEMA_DRIFT
-            else:
-                return MigrationState.EXCLUSION_MALFORMED
-        else:
-            return MigrationState.CLEAN_001
-
-    elif revision == "add_exclusion_constraint":
-        if exclusion_constraint_exists:
-            if exclusion_constraint_correct:
-                return MigrationState.AT_ADD_EXCLUSION
-            else:
-                return MigrationState.EXCLUSION_MALFORMED
-        else:
-            return MigrationState.EXCLUSION_MISSING
-
-    elif revision == "006_add_doctor_timezone":
-        if exclusion_constraint_exists:
-            if exclusion_constraint_correct:
-                return MigrationState.AT_DOCTOR_TIMEZONE
-            else:
-                return MigrationState.EXCLUSION_MALFORMED
-        else:
-            return MigrationState.EXCLUSION_MISSING
-
-    else:
-        return MigrationState.UNKNOWN_REVISION
+    revision = alembic_revisions[0] if alembic_revisions else None
+    return _classify_by_revision(
+        revision,
+        exclusion_constraint_exists=exclusion_constraint_exists,
+        exclusion_constraint_correct=exclusion_constraint_correct,
+    )
 
 
 def format_result(result: DetectionResult) -> str:
@@ -420,10 +451,15 @@ def format_result(result: DetectionResult) -> str:
     lines.append(f"Database safety: {'VERIFIED' if result.is_safe() else 'FAILED'}")
     lines.append(f"Target: {_PG_HOST}:{_PG_PORT}")
     lines.append(f"Database: {result.alembic_revisions[0] if result.alembic_revisions else 'N/A'}")
-    lines.append(f"Alembic revision(s): {', '.join(result.alembic_revisions) if result.alembic_revisions else 'NONE'}")
+    revisions = ", ".join(result.alembic_revisions) if result.alembic_revisions else "NONE"
+    lines.append(f"Alembic revision(s): {revisions}")
     lines.append(f"Alembic row count: {result.alembic_row_count}")
-    lines.append(f"Schema verification: {'PASSED' if result.exclusion_constraint_correct else 'FAILED'}")
-    lines.append(f"Exclusion constraint: {'PRESENT' if result.exclusion_constraint_exists else 'MISSING'}")
+    lines.append(
+        f"Schema verification: {'PASSED' if result.exclusion_constraint_correct else 'FAILED'}"
+    )
+    lines.append(
+        f"Exclusion constraint: {'PRESENT' if result.exclusion_constraint_exists else 'MISSING'}"
+    )
     if result.exclusion_constraint_exists and not result.exclusion_constraint_correct:
         lines.append(f"  Definition: {result.exclusion_constraint_definition}")
     lines.append(f"Existing appointment overlaps: {result.overlap_count}")

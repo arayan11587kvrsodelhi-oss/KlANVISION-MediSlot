@@ -2,7 +2,10 @@
 
 import json
 import uuid
-from datetime import UTC, date as _date_type, datetime, time as _time_type, timedelta
+from datetime import UTC, datetime, timedelta
+from datetime import date as _date_type
+from datetime import time as _time_type
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 
@@ -11,11 +14,13 @@ from app.db.session import get_session_factory
 from app.models.appointment import Appointment, AppointmentStatus
 from app.models.user import DoctorProfile, PatientProfile, User, UserRole
 from app.services.appointment_service import (
+    CANCEL_WINDOW_HOURS,
+    HOURS_PER_DAY,
+    MINUTES_PER_HOUR,
     AppointmentNotFoundError,
     AppointmentOverlapError,
     AppointmentServiceError,
     AppointmentTimezoneError,
-    CANCEL_WINDOW_HOURS,
     _parse_availability,
     _parse_unavailable_dates,
     _utc_starts_ends,
@@ -77,6 +82,56 @@ def _parse_uuid(value: str, label: str = "ID") -> uuid.UUID:
         raise HTTPException(status_code=400, detail=f"Invalid {label}") from None
 
 
+def _parse_iso_date(date_str: str) -> _date_type:
+    """Parse a YYYY-MM-DD date string or raise HTTP 400."""
+    try:
+        return _date_type.fromisoformat(date_str)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="Invalid date format; expected YYYY-MM-DD"
+        ) from None
+
+
+def _parse_hhmm_time(time_str: str) -> _time_type:
+    """Parse an HH:MM 24-hour time string or raise HTTP 400."""
+    try:
+        hour, minute = map(int, time_str.split(":"))
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=400, detail="Invalid time format; expected HH:MM") from None
+
+    if not (0 <= hour < HOURS_PER_DAY and 0 <= minute < MINUTES_PER_HOUR):
+        raise HTTPException(status_code=400, detail="Invalid time format; expected HH:MM")
+
+    return _time_type(hour=hour, minute=minute)
+
+
+def _validate_doctor_reschedule_slot(
+    doctor: DoctorProfile,
+    target_date: _date_type,
+    target_time: _time_type,
+    slot_minutes: int,
+) -> tuple[datetime, datetime]:
+    """Compute UTC bounds and verify the doctor is available on the target date."""
+    tz_name = getattr(doctor, "timezone_name", None) or "UTC"
+    try:
+        utc_start, utc_end = _utc_starts_ends(target_date, target_time, slot_minutes, tz_name)
+    except AppointmentTimezoneError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    if target_date.isoformat() in _parse_unavailable_dates(doctor.unavailable_dates):
+        raise HTTPException(status_code=400, detail="Doctor unavailable on this date")
+
+    availability = _parse_availability(doctor.availability)
+    weekday = (target_date.weekday() + 1) % 7
+    if not any(
+        isinstance(w, dict) and w.get("day") == weekday and w.get("enabled", True)
+        for w in availability
+    ):
+        raise HTTPException(status_code=400, detail="Doctor not working on this date")
+
+    return utc_start, utc_end
+
+
 @router.get("", summary="List appointments")
 async def list_appointments(
     request: Request,
@@ -129,22 +184,8 @@ async def create_appointment(
 
     doctor_uuid = _parse_uuid(doctor_id_raw, "doctor_id")
 
-    try:
-        target_date = _date_type.fromisoformat(date_str)
-    except ValueError:
-        raise HTTPException(
-            status_code=400, detail="Invalid date format; expected YYYY-MM-DD"
-        ) from None
-
-    try:
-        hour, minute = map(int, time_str.split(":"))
-        if not (0 <= hour < 24 and 0 <= minute < 60):
-            raise ValueError()
-        target_time = _time_type(hour=hour, minute=minute)
-    except (ValueError, AttributeError):
-        raise HTTPException(
-            status_code=400, detail="Invalid time format; expected HH:MM"
-        ) from None
+    target_date = _parse_iso_date(date_str)
+    target_time = _parse_hhmm_time(time_str)
 
     sf = get_session_factory()
     async with sf() as session:
@@ -213,9 +254,7 @@ async def cancel_patient_appointment(
         if not patient:
             raise HTTPException(status_code=404, detail="Patient profile not found")
 
-        appt_res = await session.execute(
-            select(Appointment).where(Appointment.id == appt_uuid)
-        )
+        appt_res = await session.execute(select(Appointment).where(Appointment.id == appt_uuid))
         apt = appt_res.scalar_one_or_none()
         if not apt:
             raise HTTPException(status_code=404, detail="Appointment not found")
@@ -269,22 +308,8 @@ async def reschedule_patient_appointment(
     if not new_date_str or not new_time_str:
         raise HTTPException(status_code=400, detail="Missing date or time")
 
-    try:
-        target_date = _date_type.fromisoformat(new_date_str)
-    except ValueError:
-        raise HTTPException(
-            status_code=400, detail="Invalid date format; expected YYYY-MM-DD"
-        ) from None
-
-    try:
-        hour, minute = map(int, new_time_str.split(":"))
-        if not (0 <= hour < 24 and 0 <= minute < 60):
-            raise ValueError()
-        target_time = _time_type(hour=hour, minute=minute)
-    except (ValueError, AttributeError):
-        raise HTTPException(
-            status_code=400, detail="Invalid time format; expected HH:MM"
-        ) from None
+    target_date = _parse_iso_date(new_date_str)
+    target_time = _parse_hhmm_time(new_time_str)
 
     sf = get_session_factory()
     async with sf() as session:
@@ -313,24 +338,9 @@ async def reschedule_patient_appointment(
         if not doctor:
             raise HTTPException(status_code=404, detail="Doctor profile not found")
 
-        tz_name = getattr(doctor, "timezone_name", None) or "UTC"
-        try:
-            utc_start, utc_end = _utc_starts_ends(
-                target_date, target_time, apt.slot_minutes, tz_name
-            )
-        except AppointmentTimezoneError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-
-        if target_date.isoformat() in _parse_unavailable_dates(doctor.unavailable_dates):
-            raise HTTPException(status_code=400, detail="Doctor unavailable on this date")
-
-        availability = _parse_availability(doctor.availability)
-        weekday = (target_date.weekday() + 1) % 7
-        if not any(
-            isinstance(w, dict) and w.get("day") == weekday and w.get("enabled", True)
-            for w in availability
-        ):
-            raise HTTPException(status_code=400, detail="Doctor not working on this date")
+        utc_start, utc_end = _validate_doctor_reschedule_slot(
+            doctor, target_date, target_time, apt.slot_minutes
+        )
 
         overlap_res = await session.execute(
             select(Appointment)
@@ -391,15 +401,9 @@ async def get_doctor_slots(doctor_id: str, target_date: str):
     slot_infos = []
     for s in slots:
         start_str = (
-            s["start"].strftime("%H:%M")
-            if hasattr(s["start"], "strftime")
-            else str(s["start"])
+            s["start"].strftime("%H:%M") if hasattr(s["start"], "strftime") else str(s["start"])
         )
-        end_str = (
-            s["end"].strftime("%H:%M")
-            if hasattr(s["end"], "strftime")
-            else str(s["end"])
-        )
+        end_str = s["end"].strftime("%H:%M") if hasattr(s["end"], "strftime") else str(s["end"])
         slot_infos.append(
             {
                 "time": start_str,

@@ -2,7 +2,9 @@
 
 import json
 import uuid
-from datetime import UTC, date as _date_type, datetime, time as _time_type, timedelta
+from datetime import UTC, datetime
+from datetime import date as _date_type
+from datetime import time as _time_type
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select, text
@@ -13,12 +15,16 @@ from app.models.appointment import Appointment, AppointmentStatus
 from app.models.user import DoctorProfile, User, UserRole
 from app.schemas.base import BaseResponse
 from app.services.appointment_service import (
+    HOURS_PER_DAY,
+    MINUTES_PER_HOUR,
     AppointmentTimezoneError,
     _parse_unavailable_dates,
     _utc_starts_ends,
 )
 from app.services.auth_service import (
     get_doctor as get_doctor_service,
+)
+from app.services.auth_service import (
     list_doctors as list_doctors_service,
 )
 
@@ -48,13 +54,129 @@ def _parse_uuid(value: str, label: str = "ID") -> uuid.UUID:
 
 async def _get_doctor_profile_for_user(session, user_id: uuid.UUID) -> DoctorProfile:
     """Resolve the DoctorProfile belonging to the authenticated doctor user."""
-    result = await session.execute(
-        select(DoctorProfile).where(DoctorProfile.user_id == user_id)
-    )
+    result = await session.execute(select(DoctorProfile).where(DoctorProfile.user_id == user_id))
     profile = result.scalar_one_or_none()
     if not profile:
         raise HTTPException(status_code=404, detail="Doctor profile not found")
     return profile
+
+
+async def _get_doctor_appointment(
+    session,
+    doctor_id: uuid.UUID,
+    appt_uuid: uuid.UUID,
+) -> Appointment:
+    """Fetch an appointment and verify it belongs to the specified doctor."""
+    result = await session.execute(select(Appointment).where(Appointment.id == appt_uuid))
+    apt = result.scalar_one_or_none()
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if apt.doctor_id != doctor_id:
+        raise HTTPException(status_code=403, detail="Not your appointment")
+    return apt
+
+
+def _validate_availability_windows(availability: list[dict], slot_minutes: int) -> None:
+    """Ensure every enabled availability window is ordered and fits at least one slot."""
+    for day in availability:
+        if not day.get("enabled", True):
+            continue
+        start_str = day.get("start", "00:00")
+        end_str = day.get("end", "23:59")
+        start_h, start_m = map(int, start_str.split(":"))
+        end_h, end_m = map(int, end_str.split(":"))
+        start_min = start_h * MINUTES_PER_HOUR + start_m
+        end_min = end_h * MINUTES_PER_HOUR + end_m
+        if end_min <= start_min:
+            raise HTTPException(status_code=400, detail="End time must be after start time")
+        if end_min - start_min < slot_minutes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Each working window must fit at least one {slot_minutes}-minute slot",
+            )
+
+
+def _parse_reschedule_datetime(body: dict) -> tuple[str, str, _date_type, _time_type]:
+    """Extract and validate reschedule date and HH:MM time from request payload."""
+    new_date = body.get("date")
+    new_time_str = body.get("time")
+
+    if not new_date or not new_time_str:
+        raise HTTPException(status_code=400, detail="Missing date or time")
+
+    try:
+        target_date = _date_type.fromisoformat(new_date)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="Invalid date format; expected YYYY-MM-DD"
+        ) from None
+
+    try:
+        hour, minute = map(int, new_time_str.split(":"))
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=400, detail="Invalid time format; expected HH:MM") from None
+
+    if not (0 <= hour < HOURS_PER_DAY and 0 <= minute < MINUTES_PER_HOUR):
+        raise HTTPException(status_code=400, detail="Invalid time format; expected HH:MM")
+
+    return new_date, new_time_str, target_date, _time_type(hour=hour, minute=minute)
+
+
+def _validate_doctor_reschedule_window(
+    doctor: DoctorProfile,
+    target_date: _date_type,
+    new_date: str,
+    new_time: _time_type,
+    slot_minutes: int,
+) -> None:
+    """Validate that target_date and new_time fall inside an active working window."""
+    js_day = (target_date.weekday() + 1) % 7
+    availability = (
+        json.loads(doctor.availability)
+        if isinstance(doctor.availability, str)
+        else doctor.availability
+    )
+    day_config = next(
+        (d for d in availability if d.get("day") == js_day and d.get("enabled", True)),
+        None,
+    )
+    if not day_config:
+        raise HTTPException(status_code=400, detail="Doctor not working on this date")
+
+    if new_date in _parse_unavailable_dates(doctor.unavailable_dates):
+        raise HTTPException(status_code=400, detail="Doctor unavailable on this date")
+
+    sh, sm = map(int, day_config["start"].split(":"))
+    eh, em = map(int, day_config["end"].split(":"))
+    new_local_min = new_time.hour * MINUTES_PER_HOUR + new_time.minute
+    if (
+        new_local_min < sh * MINUTES_PER_HOUR + sm
+        or new_local_min + slot_minutes > eh * MINUTES_PER_HOUR + em
+    ):
+        raise HTTPException(status_code=400, detail="Outside working hours")
+
+
+async def _ensure_no_overlap(
+    session,
+    apt: Appointment,
+    new_utc: datetime,
+    new_ends_at: datetime,
+) -> None:
+    """Reject reschedule if another active appointment overlaps the new UTC window."""
+    result2 = await session.execute(
+        select(Appointment)
+        .where(Appointment.doctor_id == apt.doctor_id)
+        .where(
+            Appointment.status.in_(
+                [AppointmentStatus.SCHEDULED.value, AppointmentStatus.RESCHEDULED.value]
+            )
+        )
+        .where(Appointment.id != apt.id)  # Exclude the appointment being rescheduled
+        .where(Appointment.starts_at < new_ends_at)
+        .where(Appointment.ends_at > new_utc)
+    )
+    if result2.scalars().first() is not None:
+        raise HTTPException(status_code=409, detail="Time slot overlaps with existing appointment")
 
 
 @router.get("", summary="List doctors (public)")
@@ -104,23 +226,7 @@ async def update_my_availability(
             doctor = await _get_doctor_profile_for_user(session, user.id)
 
             if availability:
-                for day in availability:
-                    if day.get("enabled", True):
-                        start_str = day.get("start", "00:00")
-                        end_str = day.get("end", "23:59")
-                        start_h, start_m = map(int, start_str.split(":"))
-                        end_h, end_m = map(int, end_str.split(":"))
-                        start_min = start_h * 60 + start_m
-                        end_min = end_h * 60 + end_m
-                        if end_min <= start_min:
-                            raise HTTPException(
-                                status_code=400, detail="End time must be after start time"
-                            )
-                        if end_min - start_min < slot_minutes:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"Each working window must fit at least one {slot_minutes}-minute slot",
-                            )
+                _validate_availability_windows(availability, slot_minutes)
 
             doctor.availability = (
                 json.dumps(availability) if not isinstance(availability, str) else availability
@@ -135,8 +241,8 @@ async def update_my_availability(
 
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Internal server error")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Internal server error") from exc
 
     return {"availability": availability, "slot_minutes": slot_minutes}
 
@@ -171,9 +277,7 @@ async def get_my_appointments(user: User = Depends(get_current_user)):
                 "doctorId": str(a.doctor_id),
                 "patientId": str(a.patient_id),
                 "date": (
-                    a.date.date().isoformat()
-                    if isinstance(a.date, datetime)
-                    else str(a.date)
+                    a.date.date().isoformat() if isinstance(a.date, datetime) else str(a.date)
                 ),
                 "time": (
                     a.appointment_time.strftime("%H:%M")
@@ -215,14 +319,7 @@ async def mark_complete(
         sf = get_session_factory()
         async with sf() as session:
             profile = await _get_doctor_profile_for_user(session, user.id)
-            result = await session.execute(
-                select(Appointment).where(Appointment.id == appt_uuid)
-            )
-            apt = result.scalar_one_or_none()
-            if not apt:
-                raise HTTPException(status_code=404, detail="Appointment not found")
-            if apt.doctor_id != profile.id:
-                raise HTTPException(status_code=403, detail="Not your appointment")
+            apt = await _get_doctor_appointment(session, profile.id, appt_uuid)
             history = _parse_history(apt.history)
             history.append(
                 {
@@ -237,13 +334,11 @@ async def mark_complete(
             await session.flush()
             await session.commit()
             await session.refresh(apt)
-            return BaseResponse(
-                content={"appointment": {"id": str(apt.id), "status": apt.status}}
-            )
+            return BaseResponse(content={"appointment": {"id": str(apt.id), "status": apt.status}})
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Internal server error")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Internal server error") from exc
 
 
 @router.patch("/{appointment_id}/reschedule", summary="Reschedule appointment")
@@ -263,38 +358,10 @@ async def reschedule_appointment_endpoint(
         sf = get_session_factory()
         async with sf() as session:
             doctor = await _get_doctor_profile_for_user(session, user.id)
-            result = await session.execute(
-                select(Appointment).where(Appointment.id == appt_uuid)
-            )
-            apt = result.scalar_one_or_none()
-            if not apt:
-                raise HTTPException(status_code=404, detail="Appointment not found")
-            if apt.doctor_id != doctor.id:
-                raise HTTPException(status_code=403, detail="Not your appointment")
+            apt = await _get_doctor_appointment(session, doctor.id, appt_uuid)
 
             body = await request.json()
-            new_date = body.get("date")
-            new_time_str = body.get("time")
-
-            if not new_date or not new_time_str:
-                raise HTTPException(status_code=400, detail="Missing date or time")
-
-            try:
-                target_date = _date_type.fromisoformat(new_date)
-            except ValueError:
-                raise HTTPException(
-                    status_code=400, detail="Invalid date format; expected YYYY-MM-DD"
-                ) from None
-
-            try:
-                hour, minute = map(int, new_time_str.split(":"))
-                if not (0 <= hour < 24 and 0 <= minute < 60):
-                    raise ValueError()
-                new_time = _time_type(hour=hour, minute=minute)
-            except (ValueError, AttributeError):
-                raise HTTPException(
-                    status_code=400, detail="Invalid time format; expected HH:MM"
-                ) from None
+            new_date, new_time_str, target_date, new_time = _parse_reschedule_datetime(body)
 
             tz_name = getattr(doctor, "timezone_name", "UTC") or "UTC"
             try:
@@ -309,52 +376,10 @@ async def reschedule_appointment_endpoint(
                 {"doctor_id": str(apt.doctor_id)},
             )
 
-            js_day = (target_date.weekday() + 1) % 7
-            availability = (
-                json.loads(doctor.availability)
-                if isinstance(doctor.availability, str)
-                else doctor.availability
+            _validate_doctor_reschedule_window(
+                doctor, target_date, new_date, new_time, apt.slot_minutes
             )
-            day_config = next(
-                (
-                    d
-                    for d in availability
-                    if d.get("day") == js_day and d.get("enabled", True)
-                ),
-                None,
-            )
-            if not day_config:
-                raise HTTPException(
-                    status_code=400, detail="Doctor not working on this date"
-                )
-
-            if new_date in _parse_unavailable_dates(doctor.unavailable_dates):
-                raise HTTPException(
-                    status_code=400, detail="Doctor unavailable on this date"
-                )
-
-            sh, sm = map(int, day_config["start"].split(":"))
-            eh, em = map(int, day_config["end"].split(":"))
-            new_local_min = hour * 60 + minute
-            if new_local_min < sh * 60 + sm or new_local_min + apt.slot_minutes > eh * 60 + em:
-                raise HTTPException(status_code=400, detail="Outside working hours")
-
-            result2 = await session.execute(
-                select(Appointment)
-                .where(Appointment.doctor_id == apt.doctor_id)
-                .where(
-                    Appointment.status.in_(
-                        [AppointmentStatus.SCHEDULED.value, AppointmentStatus.RESCHEDULED.value]
-                    )
-                )
-                .where(Appointment.id != apt.id)  # Exclude the appointment being rescheduled
-                .where(Appointment.starts_at < new_ends_at)
-                .where(Appointment.ends_at > new_utc)
-            )
-            if result2.scalars().first() is not None:
-                raise HTTPException(
-                    status_code=409, detail="Time slot overlaps with existing appointment"
-                )
+            await _ensure_no_overlap(session, apt, new_utc, new_ends_at)
 
             history = _parse_history(apt.history)
             history.append(
@@ -377,13 +402,11 @@ async def reschedule_appointment_endpoint(
             await session.flush()
             await session.commit()
             await session.refresh(apt)
-            return BaseResponse(
-                content={"appointment": {"id": str(apt.id), "status": apt.status}}
-            )
+            return BaseResponse(content={"appointment": {"id": str(apt.id), "status": apt.status}})
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Internal server error")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Internal server error") from exc
 
 
 @router.patch("/{appointment_id}/cancel", summary="Cancel appointment")
@@ -402,14 +425,7 @@ async def cancel_appointment_endpoint(
         sf = get_session_factory()
         async with sf() as session:
             profile = await _get_doctor_profile_for_user(session, user.id)
-            result = await session.execute(
-                select(Appointment).where(Appointment.id == appt_uuid)
-            )
-            apt = result.scalar_one_or_none()
-            if not apt:
-                raise HTTPException(status_code=404, detail="Appointment not found")
-            if apt.doctor_id != profile.id:
-                raise HTTPException(status_code=403, detail="Not your appointment")
+            apt = await _get_doctor_appointment(session, profile.id, appt_uuid)
 
             history = _parse_history(apt.history)
             history.append(
@@ -426,10 +442,8 @@ async def cancel_appointment_endpoint(
             await session.flush()
             await session.commit()
             await session.refresh(apt)
-            return BaseResponse(
-                content={"appointment": {"id": str(apt.id), "status": apt.status}}
-            )
+            return BaseResponse(content={"appointment": {"id": str(apt.id), "status": apt.status}})
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Internal server error")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Internal server error") from exc

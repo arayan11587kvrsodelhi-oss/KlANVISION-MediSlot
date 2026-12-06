@@ -34,19 +34,18 @@ class DoctorApplicationUpdate(BaseModel):
     phone: ApplicationPhone | None = None
     specialization: Annotated[str, Field(min_length=2, max_length=100)] | None = None
     medical_degree: Annotated[str, Field(min_length=2, max_length=255)] | None = None
-    medical_registration_number: Annotated[
-        str, Field(min_length=2, max_length=100)
-    ] | None = None
-    state_medical_council: Annotated[
-        str, Field(min_length=2, max_length=255)
-    ] | None = None
+    medical_registration_number: Annotated[str, Field(min_length=2, max_length=100)] | None = None
+    state_medical_council: Annotated[str, Field(min_length=2, max_length=255)] | None = None
     experience_years: Annotated[int, Field(ge=0, le=60)] | None = None
     current_clinic: Annotated[str, Field(min_length=2, max_length=500)] | None = None
     clinic_address: Annotated[str, Field(min_length=2, max_length=500)] | None = None
-    languages_spoken: Annotated[
-        list[Annotated[str, Field(min_length=1, max_length=50)]],
-        Field(min_length=1, max_length=20),
-    ] | None = None
+    languages_spoken: (
+        Annotated[
+            list[Annotated[str, Field(min_length=1, max_length=50)]],
+            Field(min_length=1, max_length=20),
+        ]
+        | None
+    ) = None
     bio: Annotated[str, Field(max_length=2000)] | None = None
 
 
@@ -65,4 +64,3 @@ class ApplicationRejection(BaseModel):
 
 class CredentialVerification(BaseModel):
     verified: bool
-

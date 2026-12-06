@@ -48,9 +48,7 @@ down_revision = "006_add_doctor_timezone"
 branch_labels = None
 depends_on = None
 
-_ACTIVE_STATUSES = (
-    "status IN ('pending', 'under_review', 'more_information_required')"
-)
+_ACTIVE_STATUSES = "status IN ('pending', 'under_review', 'more_information_required')"
 _NONREJECTED_STATUS = "status != 'rejected'"
 
 

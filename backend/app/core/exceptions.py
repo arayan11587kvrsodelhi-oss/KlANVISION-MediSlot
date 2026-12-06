@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 class AppointmentOverlapError(HTTPException):
     """Raised when an appointment would overlap with an existing one."""
-    
+
     def __init__(self) -> None:
         super().__init__(
             status_code=status.HTTP_409_CONFLICT,
@@ -17,17 +17,20 @@ class AppointmentOverlapError(HTTPException):
 
 class AppointmentCancellationWindowClosedError(HTTPException):
     """Raised when cancellation window has passed (2 hours before appointment)."""
-    
+
     def __init__(self) -> None:
         super().__init__(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The cancellation window has closed. Appointments can be cancelled up to 2 hours before the start time.",
+            detail=(
+                "The cancellation window has closed. Appointments can be cancelled "
+                "up to 2 hours before the start time."
+            ),
         )
 
 
 class InvalidStatusTransitionError(HTTPException):
     """Raised when an invalid status transition is attempted."""
-    
+
     def __init__(self, current_status: str, requested_action: str) -> None:
         super().__init__(
             status_code=status.HTTP_400_BAD_REQUEST,

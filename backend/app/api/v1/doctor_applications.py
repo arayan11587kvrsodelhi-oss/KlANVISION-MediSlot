@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import ValidationError
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 
 from app.schemas.doctor_application import (
     DoctorApplicationActivation,
@@ -53,6 +53,31 @@ def _limited_request(request: Request) -> Request:
     return Request(request.scope, receive_with_limit)
 
 
+def _parse_languages_field(raw_languages: str) -> list[str]:
+    """Decode JSON or comma-separated languages from multipart form input."""
+    try:
+        languages = json.loads(raw_languages)
+    except json.JSONDecodeError:
+        languages = [item.strip() for item in raw_languages.split(",") if item.strip()]
+    if not isinstance(languages, list):
+        raise HTTPException(status_code=422, detail="Languages must be a list")
+    return languages
+
+
+def _extract_required_uploads(form: FormData) -> dict[str, UploadFile]:
+    """Extract and verify presence of all required application PDF uploads."""
+    uploads: dict[str, UploadFile] = {}
+    for field in _DOCUMENT_FIELDS:
+        upload = form.get(field)
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(
+                status_code=422,
+                detail="Resume, qualification, and registration PDFs are required",
+            )
+        uploads[field] = upload
+    return uploads
+
+
 @router.post("", summary="Submit a doctor application", status_code=201)
 async def submit_application(request: Request) -> dict:
     """Validate documents, persist the application, and email its private reference."""
@@ -72,40 +97,20 @@ async def submit_application(request: Request) -> dict:
             max_part_size=32 * 1024,
         ) as form:
             raw_fields: dict[str, Any] = {
-                key: value
-                for key, value in form.multi_items()
-                if isinstance(value, str)
+                key: value for key, value in form.multi_items() if isinstance(value, str)
             }
-            raw_languages = raw_fields.get("languages_spoken", "[]")
-            try:
-                languages = json.loads(raw_languages)
-            except json.JSONDecodeError:
-                languages = [
-                    item.strip()
-                    for item in raw_languages.split(",")
-                    if item.strip()
-                ]
-            if not isinstance(languages, list):
-                raise ValueError("Languages must be a list")
-            raw_fields["languages_spoken"] = languages
+            raw_fields["languages_spoken"] = _parse_languages_field(
+                raw_fields.get("languages_spoken", "[]")
+            )
             payload = DoctorApplicationSubmission.model_validate(raw_fields)
 
-            uploads: dict[str, UploadFile] = {}
-            for field in _DOCUMENT_FIELDS:
-                upload = form.get(field)
-                if not isinstance(upload, UploadFile):
-                    raise ValueError(
-                        "Resume, qualification, and registration PDFs are required"
-                    )
-                uploads[field] = upload
+            uploads = _extract_required_uploads(form)
 
             stored_documents = []
             saved = False
             try:
                 for field, document_type in _DOCUMENT_FIELDS.items():
-                    stored_documents.append(
-                        await store_pdf_upload(uploads[field], document_type)
-                    )
+                    stored_documents.append(await store_pdf_upload(uploads[field], document_type))
 
                 result = await create_doctor_application_full(
                     email=str(payload.email).lower(),

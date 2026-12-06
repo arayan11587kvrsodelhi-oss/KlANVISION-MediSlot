@@ -1,14 +1,18 @@
 """Appointment models with overlap prevention."""
 
 import uuid
-from datetime import date as _date_type, datetime, time as _time_type
+from datetime import datetime
+from datetime import time as _time_type
 from enum import Enum as PyEnum
-from typing import Optional
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Column, DateTime, Index, String, UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.models.base import TimestampMixin, UUIDModel
+
+if TYPE_CHECKING:
+    from app.models.user import DoctorProfile, PatientProfile
 
 
 class AppointmentStatus(str, PyEnum):
@@ -32,7 +36,10 @@ class Appointment(UUIDModel, TimestampMixin, SQLModel, table=True):
         Index("ix_appointments_doctor_date_status", "doctor_id", "date", "status"),
         Index("ix_appointments_patient_date_status", "patient_id", "date", "status"),
         UniqueConstraint(
-            "doctor_id", "date", "appointment_time", "slot_minutes",
+            "doctor_id",
+            "date",
+            "appointment_time",
+            "slot_minutes",
             name="uq_appointment_doctor_date_time_slot",
         ),
     )
@@ -45,17 +52,17 @@ class Appointment(UUIDModel, TimestampMixin, SQLModel, table=True):
     status: str = Field(sa_column=String(20), default="Scheduled")
     reason: str = Field(sa_column=String(1000))
     history: str = Field(default="[]")
-    previous_slot_date: Optional[datetime] = Field(
+    previous_slot_date: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=False), nullable=True)
     )
-    previous_slot_time: Optional[_time_type] = Field(default=None)
+    previous_slot_time: _time_type | None = Field(default=None)
+
     # UTC instants used by the GiST exclusion constraint.
     # Populated by the application layer from the clinic's IANA timezone;
     # never interpret naive datetimes as UTC without explicit conversion.
     starts_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     ends_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
 
-    # Relationships
     doctor: "DoctorProfile" = Relationship(back_populates="appointments")
     patient: "PatientProfile" = Relationship(back_populates="appointments")
 
@@ -66,4 +73,4 @@ class StatusEvent(SQLModel):
     status: AppointmentStatus
     at: datetime
     note: str
-    changed_by: Optional[str] = None
+    changed_by: str | None = None

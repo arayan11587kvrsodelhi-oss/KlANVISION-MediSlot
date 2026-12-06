@@ -15,11 +15,7 @@ from starlette.datastructures import UploadFile
 MAX_DOCUMENT_SIZE = 10 * 1024 * 1024
 MAX_DOCUMENT_PAGES = 100
 DOCUMENT_TYPES = frozenset({"resume", "qualification", "registration"})
-UPLOAD_ROOT = (
-    Path(__file__).resolve().parents[2]
-    / "private_uploads"
-    / "doctor_applications"
-)
+UPLOAD_ROOT = Path(__file__).resolve().parents[2] / "private_uploads" / "doctor_applications"
 _STORAGE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.pdf$")
 
 
@@ -68,7 +64,7 @@ async def store_pdf_upload(upload: UploadFile, document_type: str) -> StoredDocu
     storage_filename = f"{uuid.uuid4().hex}.pdf"
     root = UPLOAD_ROOT.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(root, 0o700)
+    root.chmod(0o700)
     path = (root / storage_filename).resolve()
     if path.parent != root or not _STORAGE_NAME_RE.fullmatch(path.name):
         raise ValueError("Invalid private document storage path")

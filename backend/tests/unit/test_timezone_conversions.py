@@ -1,12 +1,12 @@
 """Unit tests for appointment timezone conversion logic."""
 
+from datetime import UTC, date, datetime, time
+
 import pytest
-from datetime import date, time, datetime, timezone, timedelta
-from zoneinfo import ZoneInfo
 
 from app.services.appointment_service import (
-    _utc_starts_ends,
     AppointmentTimezoneError,
+    _utc_starts_ends,
     calculate_end_time,
 )
 
@@ -17,45 +17,45 @@ class TestUtcStartsEnds:
     def test_normal_conversion_america_new_york_summer(self):
         """2025-06-16 14:00 EDT (= 18:00 UTC), 30-min slot."""
         start, end = _utc_starts_ends(date(2025, 6, 16), time(14, 0), 30, "America/New_York")
-        assert start == datetime(2025, 6, 16, 18, 0, tzinfo=timezone.utc)
-        assert end == datetime(2025, 6, 16, 18, 30, tzinfo=timezone.utc)
+        assert start == datetime(2025, 6, 16, 18, 0, tzinfo=UTC)
+        assert end == datetime(2025, 6, 16, 18, 30, tzinfo=UTC)
 
     def test_normal_conversion_america_new_york_winter(self):
         """2025-01-15 14:00 EST (= 19:00 UTC), 30-min slot."""
         start, end = _utc_starts_ends(date(2025, 1, 15), time(14, 0), 30, "America/New_York")
-        assert start == datetime(2025, 1, 15, 19, 0, tzinfo=timezone.utc)
-        assert end == datetime(2025, 1, 15, 19, 30, tzinfo=timezone.utc)
+        assert start == datetime(2025, 1, 15, 19, 0, tzinfo=UTC)
+        assert end == datetime(2025, 1, 15, 19, 30, tzinfo=UTC)
 
     def test_normal_conversion_europe_london_summer(self):
         """2025-06-16 14:00 BST (= 13:00 UTC), 30-min slot."""
         start, end = _utc_starts_ends(date(2025, 6, 16), time(14, 0), 30, "Europe/London")
-        assert start == datetime(2025, 6, 16, 13, 0, tzinfo=timezone.utc)
-        assert end == datetime(2025, 6, 16, 13, 30, tzinfo=timezone.utc)
+        assert start == datetime(2025, 6, 16, 13, 0, tzinfo=UTC)
+        assert end == datetime(2025, 6, 16, 13, 30, tzinfo=UTC)
 
     def test_utc_timezone_no_offset(self):
         """UTC input should produce identical UTC output."""
         start, end = _utc_starts_ends(date(2025, 6, 16), time(14, 0), 30, "UTC")
-        assert start == datetime(2025, 6, 16, 14, 0, tzinfo=timezone.utc)
-        assert end == datetime(2025, 6, 16, 14, 30, tzinfo=timezone.utc)
+        assert start == datetime(2025, 6, 16, 14, 0, tzinfo=UTC)
+        assert end == datetime(2025, 6, 16, 14, 30, tzinfo=UTC)
 
     def test_different_slot_duration(self):
         """60-minute slot produces correct end time."""
         start, end = _utc_starts_ends(date(2025, 6, 16), time(10, 0), 60, "America/Los_Angeles")
         # 10:00 PDT = 17:00 UTC
-        assert start == datetime(2025, 6, 16, 17, 0, tzinfo=timezone.utc)
-        assert end == datetime(2025, 6, 16, 18, 0, tzinfo=timezone.utc)
+        assert start == datetime(2025, 6, 16, 17, 0, tzinfo=UTC)
+        assert end == datetime(2025, 6, 16, 18, 0, tzinfo=UTC)
 
     def test_crosses_hour_boundary(self):
         """Slot crossing hour boundary works correctly."""
         start, end = _utc_starts_ends(date(2025, 6, 16), time(14, 45), 30, "UTC")
-        assert start == datetime(2025, 6, 16, 14, 45, tzinfo=timezone.utc)
-        assert end == datetime(2025, 6, 16, 15, 15, tzinfo=timezone.utc)
+        assert start == datetime(2025, 6, 16, 14, 45, tzinfo=UTC)
+        assert end == datetime(2025, 6, 16, 15, 15, tzinfo=UTC)
 
     def test_crosses_day_boundary(self):
         """Slot crossing midnight wraps date correctly."""
         start, end = _utc_starts_ends(date(2025, 6, 16), time(23, 45), 30, "UTC")
-        assert start == datetime(2025, 6, 16, 23, 45, tzinfo=timezone.utc)
-        assert end == datetime(2025, 6, 17, 0, 15, tzinfo=timezone.utc)
+        assert start == datetime(2025, 6, 16, 23, 45, tzinfo=UTC)
+        assert end == datetime(2025, 6, 17, 0, 15, tzinfo=UTC)
 
     def test_spring_forward_gap_rejected(self):
         """Nonexistent time during spring-forward raises AppointmentTimezoneError."""
@@ -80,7 +80,7 @@ class TestUtcStartsEnds:
         """Two adjacent slots produce non-overlapping UTC intervals."""
         start1, end1 = _utc_starts_ends(date(2025, 6, 16), time(14, 0), 30, "UTC")
         start2, end2 = _utc_starts_ends(date(2025, 6, 16), time(14, 30), 30, "UTC")
-        # Adjacent: end1 == start2
+        # The first appointment ends exactly when the second begins.
         assert end1 == start2
 
 

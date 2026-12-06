@@ -28,6 +28,7 @@ Usage:
     $env:PGTEST_PASS = 'medislot_test_local'
     backend\\venv\\Scripts\\python.exe scripts\\seed_e2e_booking_fixture.py
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -161,8 +162,10 @@ async def main() -> int:
                 "Synthetic E2E fixture doctor: weekday clinic hours for booking tests.",
             )
 
-        print(f"fixture doctor ready id={profile_id} name={DOCTOR_NAME} "
-              f"specialization={DOCTOR_SPECIALIZATION} slot_minutes={SLOT_MINUTES}")
+        print(
+            f"fixture doctor ready id={profile_id} name={DOCTOR_NAME} "
+            f"specialization={DOCTOR_SPECIALIZATION} slot_minutes={SLOT_MINUTES}"
+        )
         return 0
     finally:
         await conn.close()

@@ -1,4 +1,3 @@
-
 """Authentication and account services for MediSlot."""
 
 import hashlib
@@ -22,6 +21,7 @@ from app.core.security import (
 )
 from app.db.session import get_session_factory
 from app.models.user import (
+    AdminProfile,
     DoctorApplication,
     DoctorApplicationDocument,
     DoctorApplicationStatus,
@@ -40,6 +40,13 @@ from app.services.outbox import (
 
 TOKEN_HASH_ALGORITHM = "sha256"
 SESSION_LIFETIME = timedelta(days=1)
+MIN_PHONE_LENGTH = 8
+MAX_PATIENT_AGE = 120
+MAX_APPLICATION_LIST_LIMIT = 100
+MAX_ACTIVATION_TOKEN_LENGTH = 128
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 128
+MAX_PENDING_ACTIVATIONS_LIMIT = 200
 
 
 def normalize_registration_number(value: str) -> str:
@@ -50,11 +57,7 @@ def normalize_registration_number(value: str) -> str:
     those cosmetic differences, so the canonical form keeps only alphanumerics
     and upper-cases them.
     """
-    return "".join(
-        character
-        for character in str(value or "").upper()
-        if character.isalnum()
-    )
+    return "".join(character for character in str(value or "").upper() if character.isalnum())
 
 
 def _hash_token(token: str) -> str:
@@ -110,26 +113,15 @@ async def _get_profile_name(session, user: User) -> str:
     }
 
     # AdminProfile is optional in installations that do not use admin profiles.
-    if role == "admin":
-        from app.models.user import AdminProfile
-
-        model = AdminProfile
-    else:
-        model = profile_models.get(role)
+    model = AdminProfile if role == "admin" else profile_models.get(role)
 
     if model is None:
         return user.email
 
-    result = await session.execute(
-        select(model).where(model.user_id == user.id)
-    )
+    result = await session.execute(select(model).where(model.user_id == user.id))
     profile = result.scalar_one_or_none()
 
-    return (
-        profile.name
-        if profile and getattr(profile, "name", None)
-        else user.email
-    )
+    return profile.name if profile and getattr(profile, "name", None) else user.email
 
 
 async def _create_access_session(session, user: User) -> dict:
@@ -149,7 +141,7 @@ async def _create_access_session(session, user: User) -> dict:
     result = await session.execute(
         select(UserSession).where(
             UserSession.user_id == user.id,
-            UserSession.is_active == True,
+            UserSession.is_active.is_(True),
         )
     )
 
@@ -195,26 +187,22 @@ async def register_patient(
     if date_of_birth is None:
         raise ValueError("Missing required field: date_of_birth")
 
-    if not phone or not isinstance(phone, str) or len(phone.strip()) < 8:
+    if not phone or not isinstance(phone, str) or len(phone.strip()) < MIN_PHONE_LENGTH:
         raise ValueError("Invalid phone number")
 
     if age is None or not isinstance(age, int) or isinstance(age, bool):
         raise ValueError("Invalid age")
 
-    if age < 1 or age > 120:
+    if age < 1 or age > MAX_PATIENT_AGE:
         raise ValueError("Invalid age")
 
     if gender not in ("Male", "Female", "Other"):
         raise ValueError("Invalid gender")
 
-    dob = (
-        date_of_birth.date()
-        if isinstance(date_of_birth, datetime)
-        else date_of_birth
-    )
+    dob = date_of_birth.date() if isinstance(date_of_birth, datetime) else date_of_birth
 
     if not isinstance(dob, date):
-        raise ValueError("Invalid date of birth")
+        raise ValueError("Invalid date of birth")  # noqa: TRY004 - AuthController handles ValueError as 400
 
     today = date.today()
 
@@ -239,9 +227,7 @@ async def register_patient(
         )
 
     async with get_session_factory()() as session:
-        result = await session.execute(
-            select(User).where(User.email == email)
-        )
+        result = await session.execute(select(User).where(User.email == email))
 
         if result.scalar_one_or_none():
             raise ValueError("Email already registered")
@@ -294,9 +280,7 @@ async def register_doctor(
 ):
     """Register a doctor and create their initial session."""
     async with get_session_factory()() as session:
-        result = await session.execute(
-            select(User).where(User.email == email)
-        )
+        result = await session.execute(select(User).where(User.email == email))
 
         if result.scalar_one_or_none():
             raise ValueError("Email already registered")
@@ -339,9 +323,7 @@ async def register_doctor(
 async def login(email, password):
     """Authenticate a user and issue a fresh session."""
     async with get_session_factory()() as session:
-        result = await session.execute(
-            select(User).where(User.email == email)
-        )
+        result = await session.execute(select(User).where(User.email == email))
         user = result.scalar_one_or_none()
 
         if not user or not verify_password(password, user.password_hash):
@@ -391,7 +373,7 @@ async def logout(credential):
                 select(UserSession).where(
                     UserSession.id == sid,
                     UserSession.user_id == user_id,
-                    UserSession.is_active == True,
+                    UserSession.is_active.is_(True),
                 )
             )
         else:
@@ -399,7 +381,7 @@ async def logout(credential):
             result = await session.execute(
                 select(UserSession).where(
                     UserSession.token == _hash_token(credential),
-                    UserSession.is_active == True,
+                    UserSession.is_active.is_(True),
                 )
             )
         session_record = result.scalar_one_or_none()
@@ -432,68 +414,65 @@ async def refresh_token(credential):
     """
     now = datetime.now(UTC)
 
-    async with get_session_factory()() as session:
-        async with session.begin():
-            payload = decode_access_token(credential)
+    async with get_session_factory()() as session, session.begin():
+        payload = decode_access_token(credential)
 
-            if payload:
-                user_id = payload.get("sub")
-                sid = payload.get("sid")
+        if payload:
+            user_id = payload.get("sub")
+            sid = payload.get("sid")
 
-                if not user_id or not sid:
-                    raise ValueError("Refresh token missing session identifier")
-
-                result = await session.execute(
-                    select(UserSession)
-                    .where(
-                        UserSession.id == sid,
-                        UserSession.user_id == user_id,
-                    )
-                    .with_for_update()
-                )
-            else:
-                # Not a JWT: treat it as the opaque session credential.
-                result = await session.execute(
-                    select(UserSession)
-                    .where(UserSession.token == _hash_token(credential))
-                    .with_for_update()
-                )
-
-            session_record = result.scalar_one_or_none()
-
-            if (
-                not session_record
-                or not session_record.is_active
-                or not session_record.expires_at
-                or _utc_datetime(session_record.expires_at) < now
-            ):
-                raise ValueError("Session expired or revoked")
+            if not user_id or not sid:
+                raise ValueError("Refresh token missing session identifier")
 
             result = await session.execute(
-                select(User).where(User.id == session_record.user_id)
+                select(UserSession)
+                .where(
+                    UserSession.id == sid,
+                    UserSession.user_id == user_id,
+                )
+                .with_for_update()
             )
-            user = result.scalar_one_or_none()
-
-            if not user or not user.is_active:
-                raise ValueError("User not found or deactivated")
-
-            role = _normalized_role(user)
-
-            new_session_token = secrets.token_urlsafe(32)
-            new_csrf_token = generate_csrf_token()
-
-            session_record.token = _hash_token(new_session_token)
-            session_record.csrf_token = new_csrf_token
-            session_record.expires_at = now + SESSION_LIFETIME
-            await session.flush()
-
-            new_access_token = create_access_token(
-                data={
-                    "sub": str(user.id),
-                    "role": role,
-                    "sid": str(session_record.id),
-                }
+        else:
+            # Not a JWT: treat it as the opaque session credential.
+            result = await session.execute(
+                select(UserSession)
+                .where(UserSession.token == _hash_token(credential))
+                .with_for_update()
             )
+
+        session_record = result.scalar_one_or_none()
+
+        if (
+            not session_record
+            or not session_record.is_active
+            or not session_record.expires_at
+            or _utc_datetime(session_record.expires_at) < now
+        ):
+            raise ValueError("Session expired or revoked")
+
+        result = await session.execute(select(User).where(User.id == session_record.user_id))
+        user = result.scalar_one_or_none()
+
+        if not user or not user.is_active:
+            raise ValueError("User not found or deactivated")
+
+        role = _normalized_role(user)
+
+        new_session_token = secrets.token_urlsafe(32)
+        new_csrf_token = generate_csrf_token()
+
+        session_record.token = _hash_token(new_session_token)
+        session_record.csrf_token = new_csrf_token
+        session_record.expires_at = now + SESSION_LIFETIME
+        await session.flush()
+
+        new_access_token = create_access_token(
+            data={
+                "sub": str(user.id),
+                "role": role,
+                "sid": str(session_record.id),
+            }
+        )
 
     return {
         "access_token": new_access_token,
@@ -526,9 +505,7 @@ async def get_current_user(authorization):
         if not user_id or not sid:
             raise ValueError("Invalid token payload")
 
-        result = await session.execute(
-            select(User).where(User.id == user_id)
-        )
+        result = await session.execute(select(User).where(User.id == user_id))
         user = result.scalar_one_or_none()
 
         if not user or not user.is_active:
@@ -538,7 +515,7 @@ async def get_current_user(authorization):
             select(UserSession).where(
                 UserSession.id == sid,
                 UserSession.user_id == user_id,
-                UserSession.is_active == True,
+                UserSession.is_active.is_(True),
             )
         )
         session_record = result.scalar_one_or_none()
@@ -575,25 +552,15 @@ def _doctor_to_dict(d) -> dict:
     languages: list[str] = []
 
     try:
-        import json
-
         if d.availability:
-            raw = (
-                json.loads(d.availability)
-                if isinstance(d.availability, str)
-                else d.availability
-            )
+            raw = json.loads(d.availability) if isinstance(d.availability, str) else d.availability
             availability = (
-                [{**slot, "enabled": True} for slot in raw]
-                if isinstance(raw, list)
-                else []
+                [{**slot, "enabled": True} for slot in raw] if isinstance(raw, list) else []
             )
     except (TypeError, ValueError):
         availability = []
 
     try:
-        import json
-
         if d.unavailable_dates:
             unavailable_dates = (
                 json.loads(d.unavailable_dates)
@@ -604,14 +571,8 @@ def _doctor_to_dict(d) -> dict:
         unavailable_dates = []
 
     try:
-        import json
-
         if d.languages:
-            languages = (
-                json.loads(d.languages)
-                if isinstance(d.languages, str)
-                else d.languages
-            )
+            languages = json.loads(d.languages) if isinstance(d.languages, str) else d.languages
     except (TypeError, ValueError):
         languages = []
 
@@ -692,58 +653,54 @@ async def create_doctor_application_full(
     )
 
     try:
-        async with get_session_factory()() as session:
-            async with session.begin():
-                user_result = await session.execute(
-                    select(User).where(func.lower(User.email) == email)
-                )
-                if user_result.scalar_one_or_none():
-                    raise ValueError("Email already registered")
+        async with get_session_factory()() as session, session.begin():
+            user_result = await session.execute(select(User).where(func.lower(User.email) == email))
+            if user_result.scalar_one_or_none():
+                raise ValueError("Email already registered")
 
-                active_statuses = [
-                    DoctorApplicationStatus.PENDING.value,
-                    DoctorApplicationStatus.UNDER_REVIEW.value,
-                    DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
+            active_statuses = [
+                DoctorApplicationStatus.PENDING.value,
+                DoctorApplicationStatus.UNDER_REVIEW.value,
+                DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
+            ]
+            duplicate_result = await session.execute(
+                select(DoctorApplication.id).where(
+                    func.lower(DoctorApplication.email) == email,
+                    DoctorApplication.status.in_(active_statuses),
+                )
+            )
+            if duplicate_result.scalar_one_or_none():
+                raise ValueError("An active application already exists for this email")
+
+            registration_result = await session.execute(
+                select(DoctorApplication.id).where(
+                    DoctorApplication.medical_registration_number_normalized
+                    == normalized_registration,
+                    DoctorApplication.status != DoctorApplicationStatus.REJECTED.value,
+                )
+            )
+            if registration_result.scalar_one_or_none():
+                raise ValueError(
+                    "A non-rejected application already exists for this registration number"
+                )
+
+            session.add(application)
+            await session.flush()
+
+            session.add_all(
+                [
+                    DoctorApplicationDocument(
+                        application_id=application.id,
+                        document_type=document.document_type,
+                        storage_filename=document.storage_filename,
+                        mime_type=document.mime_type,
+                        size_bytes=document.size_bytes,
+                        sha256=document.sha256,
+                    )
+                    for document in documents
                 ]
-                duplicate_result = await session.execute(
-                    select(DoctorApplication.id).where(
-                        func.lower(DoctorApplication.email) == email,
-                        DoctorApplication.status.in_(active_statuses),
-                    )
-                )
-                if duplicate_result.scalar_one_or_none():
-                    raise ValueError("An active application already exists for this email")
-
-                registration_result = await session.execute(
-                    select(DoctorApplication.id).where(
-                        DoctorApplication.medical_registration_number_normalized
-                        == normalized_registration,
-                        DoctorApplication.status
-                        != DoctorApplicationStatus.REJECTED.value,
-                    )
-                )
-                if registration_result.scalar_one_or_none():
-                    raise ValueError(
-                        "A non-rejected application already exists for this registration number"
-                    )
-
-                session.add(application)
-                await session.flush()
-
-                session.add_all(
-                    [
-                        DoctorApplicationDocument(
-                            application_id=application.id,
-                            document_type=document.document_type,
-                            storage_filename=document.storage_filename,
-                            mime_type=document.mime_type,
-                            size_bytes=document.size_bytes,
-                            sha256=document.sha256,
-                        )
-                        for document in documents
-                    ]
-                )
-                await session.flush()
+            )
+            await session.flush()
 
     except IntegrityError as exc:
         # Concurrency safety: the pre-checks above cannot stop two simultaneous
@@ -856,17 +813,11 @@ def _application_admin_dict(application: DoctorApplication) -> dict[str, Any]:
         "bio": application.bio or "",
         "status": application.status,
         "credentials_verified": application.credentials_verified,
-        "created_at": (
-            application.created_at.isoformat()
-            if application.created_at
-            else None
-        ),
+        "created_at": (application.created_at.isoformat() if application.created_at else None),
         "admin_notes": application.admin_notes or "",
         "admin_rejection_reason": application.admin_rejection_reason or "",
         "admin_reviewed_at": (
-            application.admin_reviewed_at.isoformat()
-            if application.admin_reviewed_at
-            else None
+            application.admin_reviewed_at.isoformat() if application.admin_reviewed_at else None
         ),
         "documents": [
             {
@@ -894,7 +845,7 @@ async def list_doctor_applications(
     offset: int = 0,
 ) -> dict[str, Any]:
     """List review-safe application data with bounded pagination."""
-    if not 1 <= limit <= 100 or offset < 0:
+    if not 1 <= limit <= MAX_APPLICATION_LIST_LIMIT or offset < 0:
         raise ValueError("Pagination must use limit 1-100 and non-negative offset")
 
     status_value = None
@@ -909,11 +860,7 @@ async def list_doctor_applications(
         if status_value:
             filters.append(DoctorApplication.status == status_value)
         if specialization.strip():
-            filters.append(
-                DoctorApplication.specialization.ilike(
-                    f"%{specialization.strip()}%"
-                )
-            )
+            filters.append(DoctorApplication.specialization.ilike(f"%{specialization.strip()}%"))
 
         count_result = await session.execute(
             select(func.count()).select_from(DoctorApplication).where(*filters)
@@ -931,10 +878,7 @@ async def list_doctor_applications(
         applications = result.scalars().unique().all()
 
     return {
-        "applications": [
-            _application_admin_dict(application)
-            for application in applications
-        ],
+        "applications": [_application_admin_dict(application) for application in applications],
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -984,15 +928,29 @@ async def get_doctor_application_status(
     return {
         "application_reference": str(application.id),
         "status": application.status,
-        "submitted_at": (
-            application.created_at.isoformat()
-            if application.created_at
-            else None
-        ),
+        "submitted_at": (application.created_at.isoformat() if application.created_at else None),
         "admin_notes": application.admin_notes or "",
         "rejection_reason": application.admin_rejection_reason or "",
         "credentials_verified": application.credentials_verified,
     }
+
+
+def _apply_application_updates(
+    application: DoctorApplication,
+    updates: dict[str, Any],
+) -> None:
+    """Normalize and apply validated applicant updates onto a locked application."""
+    for field, raw_value in updates.items():
+        if field == "languages_spoken":
+            normalized_value = json.dumps(raw_value)
+        elif isinstance(raw_value, str):
+            normalized_value = raw_value.strip()
+        else:
+            normalized_value = raw_value
+
+        setattr(application, field, normalized_value)
+    application.status = DoctorApplicationStatus.PENDING.value
+    application.admin_notes = None
 
 
 async def update_doctor_application(
@@ -1022,73 +980,46 @@ async def update_doctor_application(
         raise ValueError("Application not found")
 
     try:
-        async with get_session_factory()() as session:
-            async with session.begin():
-                result = await session.execute(
-                    select(DoctorApplication)
-                    .where(DoctorApplication.id == parsed_id)
-                    .with_for_update()
+        async with get_session_factory()() as session, session.begin():
+            result = await session.execute(
+                select(DoctorApplication).where(DoctorApplication.id == parsed_id).with_for_update()
+            )
+            application = result.scalar_one_or_none()
+            if (
+                not application
+                or not secrets.compare_digest(
+                    application.status_token_hash,
+                    _hash_token(access_token),
                 )
-                application = result.scalar_one_or_none()
-                if (
-                    not application
-                    or not secrets.compare_digest(
-                        application.status_token_hash,
-                        _hash_token(access_token),
-                    )
-                    or _utc_datetime(application.status_token_expires_at)
-                    <= datetime.now(UTC)
-                ):
-                    raise ValueError("Application not found")
-                if (
-                    application.status
-                    != DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value
-                ):
-                    raise ValueError(
-                        "Application is not awaiting applicant information"
-                    )
+                or _utc_datetime(application.status_token_expires_at) <= datetime.now(UTC)
+            ):
+                raise ValueError("Application not found")
+            if application.status != DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value:
+                raise ValueError("Application is not awaiting applicant information")
 
-                if "medical_registration_number" in updates:
-                    registration_number = str(
-                        updates["medical_registration_number"]
-                    ).strip()
-                    normalized_registration = normalize_registration_number(
-                        registration_number
+            if "medical_registration_number" in updates:
+                registration_number = str(updates["medical_registration_number"]).strip()
+                normalized_registration = normalize_registration_number(registration_number)
+                if not normalized_registration:
+                    raise ValueError("A valid medical registration number is required")
+                # Advisory pre-check for a friendly message only; the partial
+                # unique index remains the authoritative guard.
+                duplicate = await session.execute(
+                    select(DoctorApplication.id).where(
+                        DoctorApplication.medical_registration_number_normalized
+                        == normalized_registration,
+                        DoctorApplication.id != parsed_id,
+                        DoctorApplication.status != DoctorApplicationStatus.REJECTED.value,
                     )
-                    if not normalized_registration:
-                        raise ValueError(
-                            "A valid medical registration number is required"
-                        )
-                    # Advisory pre-check for a friendly message only; the partial
-                    # unique index remains the authoritative guard.
-                    duplicate = await session.execute(
-                        select(DoctorApplication.id).where(
-                            DoctorApplication.medical_registration_number_normalized
-                            == normalized_registration,
-                            DoctorApplication.id != parsed_id,
-                            DoctorApplication.status
-                            != DoctorApplicationStatus.REJECTED.value,
-                        )
-                    )
-                    if duplicate.scalar_one_or_none():
-                        raise ValueError(
-                            "Medical registration number already in use"
-                        )
-                    updates["medical_registration_number"] = registration_number
-                    updates[
-                        "medical_registration_number_normalized"
-                    ] = normalized_registration
+                )
+                if duplicate.scalar_one_or_none():
+                    raise ValueError("Medical registration number already in use")
+                updates["medical_registration_number"] = registration_number
+                updates["medical_registration_number_normalized"] = normalized_registration
 
-                for field, value in updates.items():
-                    if field == "languages_spoken":
-                        value = json.dumps(value)
-                    elif isinstance(value, str):
-                        value = value.strip()
-                    setattr(application, field, value)
-                application.status = DoctorApplicationStatus.PENDING.value
-                application.admin_notes = None
+            _apply_application_updates(application, updates)
 
-                await session.flush()
+            await session.flush()
     except IntegrityError as exc:
         if _is_named_constraint(
             exc,
@@ -1097,9 +1028,7 @@ async def update_doctor_application(
                 "uq_doctor_applications_normalized_registration",
             },
         ):
-            raise ValueError(
-                "Medical registration number already in use"
-            ) from None
+            raise ValueError("Medical registration number already in use") from None
         raise
 
     return {
@@ -1117,26 +1046,23 @@ async def mark_doctor_application_under_review(
     if parsed_id is None:
         raise ValueError("Application not found")
 
-    async with get_session_factory()() as session:
-        async with session.begin():
-            result = await session.execute(
-                select(DoctorApplication)
-                .where(DoctorApplication.id == parsed_id)
-                .with_for_update()
-            )
-            application = result.scalar_one_or_none()
-            if not application:
-                raise ValueError("Application not found")
-            if application.status not in {
-                DoctorApplicationStatus.PENDING.value,
-                DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
-            }:
-                raise ValueError("Application cannot be moved to review")
+    async with get_session_factory()() as session, session.begin():
+        result = await session.execute(
+            select(DoctorApplication).where(DoctorApplication.id == parsed_id).with_for_update()
+        )
+        application = result.scalar_one_or_none()
+        if not application:
+            raise ValueError("Application not found")
+        if application.status not in {
+            DoctorApplicationStatus.PENDING.value,
+            DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
+        }:
+            raise ValueError("Application cannot be moved to review")
 
-            application.status = DoctorApplicationStatus.UNDER_REVIEW.value
-            application.admin_reviewer_id = reviewer_id
-            application.admin_reviewed_at = datetime.now(UTC)
-            await session.flush()
+        application.status = DoctorApplicationStatus.UNDER_REVIEW.value
+        application.admin_reviewer_id = reviewer_id
+        application.admin_reviewed_at = datetime.now(UTC)
+        await session.flush()
 
     return {"application_reference": str(application.id), "status": application.status}
 
@@ -1154,36 +1080,28 @@ async def request_more_information(
     if parsed_id is None:
         raise ValueError("Application not found")
 
-    async with get_session_factory()() as session:
-        async with session.begin():
-            result = await session.execute(
-                select(DoctorApplication)
-                .where(DoctorApplication.id == parsed_id)
-                .with_for_update()
-            )
-            application = result.scalar_one_or_none()
-            if not application:
-                raise ValueError("Application not found")
-            if application.status != DoctorApplicationStatus.UNDER_REVIEW.value:
-                raise ValueError("Application is not under review")
+    async with get_session_factory()() as session, session.begin():
+        result = await session.execute(
+            select(DoctorApplication).where(DoctorApplication.id == parsed_id).with_for_update()
+        )
+        application = result.scalar_one_or_none()
+        if not application:
+            raise ValueError("Application not found")
+        if application.status != DoctorApplicationStatus.UNDER_REVIEW.value:
+            raise ValueError("Application is not under review")
 
-            application.status = (
-                DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value
-            )
-            application.admin_notes = note
-            application.admin_reviewer_id = reviewer_id
-            application.admin_reviewed_at = datetime.now(UTC)
-            await session.flush()
+        application.status = DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value
+        application.admin_notes = note
+        application.admin_reviewer_id = reviewer_id
+        application.admin_reviewed_at = datetime.now(UTC)
+        await session.flush()
 
     # Post-commit: only notify once the transition is durable.
     notification = await _try_notify(
         "application_more_information_required",
         application.email,
         "MediSlot needs more information",
-        (
-            f"Your application reference is {application.id}.\n\n"
-            f"Administrator message:\n{note}"
-        ),
+        (f"Your application reference is {application.id}.\n\nAdministrator message:\n{note}"),
         idempotency_key=f"application-more-info:{application.id}",
         metadata={"application_reference": str(application.id)},
     )
@@ -1212,64 +1130,57 @@ async def verify_doctor_application_credentials(
     if parsed_id is None:
         raise ValueError("Application not found")
 
-    async with get_session_factory()() as session:
-        async with session.begin():
-            result = await session.execute(
-                select(DoctorApplication)
-                .options(selectinload(DoctorApplication.documents))
-                .where(DoctorApplication.id == parsed_id)
+    async with get_session_factory()() as session, session.begin():
+        result = await session.execute(
+            select(DoctorApplication)
+            .options(selectinload(DoctorApplication.documents))
+            .where(DoctorApplication.id == parsed_id)
+            .with_for_update()
+        )
+        application = result.scalar_one_or_none()
+        if not application:
+            raise ValueError("Application not found")
+        if application.status not in {
+            DoctorApplicationStatus.PENDING.value,
+            DoctorApplicationStatus.UNDER_REVIEW.value,
+            DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
+            DoctorApplicationStatus.APPROVED.value,
+        }:
+            raise ValueError("Application credentials cannot be changed after a decision")
+        if application.status == DoctorApplicationStatus.APPROVED.value and (
+            application.credentials_verified or not verified
+        ):
+            # Post-approval this endpoint may only *grant* clearance. Revoking
+            # clearance from an approved doctor is an administrative action
+            # that must stay out of the applicant-facing approval record.
+            raise ValueError("Application credentials cannot be changed after a decision")
+        required_types = {"qualification", "registration"}
+        available_types = {document.document_type for document in application.documents}
+        if verified and not required_types.issubset(available_types):
+            raise ValueError("Required qualification evidence is missing")
+
+        reviewed_at = datetime.now(UTC)
+        # Auditable record of who verified, and when.
+        application.credentials_verified = verified
+        application.credentials_reviewed_at = reviewed_at
+        application.credentials_reviewer_id = reviewer_id
+
+        # Propagate clearance to the bookable profile when one exists.
+        if application.user_id is not None:
+            profile_result = await session.execute(
+                select(DoctorProfile)
+                .where(DoctorProfile.user_id == application.user_id)
                 .with_for_update()
             )
-            application = result.scalar_one_or_none()
-            if not application:
-                raise ValueError("Application not found")
-            if application.status not in {
-                DoctorApplicationStatus.PENDING.value,
-                DoctorApplicationStatus.UNDER_REVIEW.value,
-                DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
-                DoctorApplicationStatus.APPROVED.value,
-            }:
-                raise ValueError(
-                    "Application credentials cannot be changed after a decision"
+            doctor_profile = profile_result.scalar_one_or_none()
+            if doctor_profile is not None:
+                _apply_credential_verification(
+                    doctor_profile,
+                    verified=verified,
+                    reviewer_id=reviewer_id,
+                    reviewed_at=reviewed_at,
                 )
-            if application.status == DoctorApplicationStatus.APPROVED.value and (
-                application.credentials_verified or not verified
-            ):
-                # Post-approval this endpoint may only *grant* clearance. Revoking
-                # clearance from an approved doctor is an administrative action
-                # that must stay out of the applicant-facing approval record.
-                raise ValueError(
-                    "Application credentials cannot be changed after a decision"
-                )
-            required_types = {"qualification", "registration"}
-            available_types = {
-                document.document_type for document in application.documents
-            }
-            if verified and not required_types.issubset(available_types):
-                raise ValueError("Required qualification evidence is missing")
-
-            reviewed_at = datetime.now(UTC)
-            # Auditable record of who verified, and when.
-            application.credentials_verified = verified
-            application.credentials_reviewed_at = reviewed_at
-            application.credentials_reviewer_id = reviewer_id
-
-            # Propagate clearance to the bookable profile when one exists.
-            if application.user_id is not None:
-                profile_result = await session.execute(
-                    select(DoctorProfile)
-                    .where(DoctorProfile.user_id == application.user_id)
-                    .with_for_update()
-                )
-                doctor_profile = profile_result.scalar_one_or_none()
-                if doctor_profile is not None:
-                    _apply_credential_verification(
-                        doctor_profile,
-                        verified=verified,
-                        reviewer_id=reviewer_id,
-                        reviewed_at=reviewed_at,
-                    )
-            await session.flush()
+        await session.flush()
 
     return {
         "application_reference": str(application.id),
@@ -1314,37 +1225,31 @@ async def reject_doctor_application(
     if parsed_id is None:
         raise ValueError("Application not found")
 
-    async with get_session_factory()() as session:
-        async with session.begin():
-            result = await session.execute(
-                select(DoctorApplication)
-                .where(DoctorApplication.id == parsed_id)
-                .with_for_update()
-            )
-            application = result.scalar_one_or_none()
-            if not application:
-                raise ValueError("Application not found")
-            if application.status not in {
-                DoctorApplicationStatus.PENDING.value,
-                DoctorApplicationStatus.UNDER_REVIEW.value,
-                DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
-            }:
-                raise ValueError("Application cannot be rejected in its current state")
+    async with get_session_factory()() as session, session.begin():
+        result = await session.execute(
+            select(DoctorApplication).where(DoctorApplication.id == parsed_id).with_for_update()
+        )
+        application = result.scalar_one_or_none()
+        if not application:
+            raise ValueError("Application not found")
+        if application.status not in {
+            DoctorApplicationStatus.PENDING.value,
+            DoctorApplicationStatus.UNDER_REVIEW.value,
+            DoctorApplicationStatus.MORE_INFORMATION_REQUIRED.value,
+        }:
+            raise ValueError("Application cannot be rejected in its current state")
 
-            application.status = DoctorApplicationStatus.REJECTED.value
-            application.admin_rejection_reason = rejection_reason
-            application.admin_reviewer_id = reviewer_id
-            application.admin_reviewed_at = datetime.now(UTC)
-            await session.flush()
+        application.status = DoctorApplicationStatus.REJECTED.value
+        application.admin_rejection_reason = rejection_reason
+        application.admin_reviewer_id = reviewer_id
+        application.admin_reviewed_at = datetime.now(UTC)
+        await session.flush()
 
     notification = await _try_notify(
         "application_rejected",
         application.email,
         "MediSlot doctor application update",
-        (
-            f"Your application reference is {application.id}.\n\n"
-            f"Decision:\n{rejection_reason}"
-        ),
+        (f"Your application reference is {application.id}.\n\nDecision:\n{rejection_reason}"),
         idempotency_key=f"application-rejected:{application.id}",
         metadata={"application_reference": str(application.id)},
     )
@@ -1376,83 +1281,75 @@ async def approve_doctor_application(
     now = datetime.now(UTC)
 
     try:
-        async with get_session_factory()() as session:
-            async with session.begin():
-                result = await session.execute(
-                    select(DoctorApplication)
-                    .where(DoctorApplication.id == parsed_id)
-                    .with_for_update()
-                )
-                application = result.scalar_one_or_none()
-                if not application:
-                    raise ValueError("Application not found")
-                if application.status != DoctorApplicationStatus.UNDER_REVIEW.value:
-                    raise ValueError("Only applications under review can be approved")
-                if not application.credentials_verified:
-                    raise ValueError(
-                        "Credentials must be verified before approval"
-                    )
-                if application.credentials_reviewer_id is None or (
-                    application.credentials_reviewed_at is None
-                ):
-                    # Verification without an auditor record is not verifiable;
-                    # refuse rather than create unattributable clearance.
-                    raise ValueError(
-                        "Credentials must be verified by an administrator "
-                        "before approval"
-                    )
-                if application.user_id is not None:
-                    raise ValueError("Application has already created a doctor account")
+        async with get_session_factory()() as session, session.begin():
+            result = await session.execute(
+                select(DoctorApplication).where(DoctorApplication.id == parsed_id).with_for_update()
+            )
+            application = result.scalar_one_or_none()
+            if not application:
+                raise ValueError("Application not found")
+            if application.status != DoctorApplicationStatus.UNDER_REVIEW.value:
+                raise ValueError("Only applications under review can be approved")
+            if not application.credentials_verified:
+                raise ValueError("Credentials must be verified before approval")
+            if application.credentials_reviewer_id is None or (
+                application.credentials_reviewed_at is None
+            ):
+                # Verification without an auditor record is not verifiable;
+                # refuse rather than create unattributable clearance.
+                raise ValueError("Credentials must be verified by an administrator before approval")
+            if application.user_id is not None:
+                raise ValueError("Application has already created a doctor account")
 
-                existing_user = await session.execute(
-                    select(User)
-                    .where(func.lower(User.email) == application.email.lower())
-                    .with_for_update()
-                )
-                if existing_user.scalar_one_or_none():
-                    raise ValueError("Email already registered")
+            existing_user = await session.execute(
+                select(User)
+                .where(func.lower(User.email) == application.email.lower())
+                .with_for_update()
+            )
+            if existing_user.scalar_one_or_none():
+                raise ValueError("Email already registered")
 
-                doctor_user = User(
-                    email=application.email.lower(),
-                    password_hash=hash_password(secrets.token_urlsafe(48)),
-                    role="doctor",
-                    is_active=False,
-                )
-                session.add(doctor_user)
-                await session.flush()
+            doctor_user = User(
+                email=application.email.lower(),
+                password_hash=hash_password(secrets.token_urlsafe(48)),
+                role="doctor",
+                is_active=False,
+            )
+            session.add(doctor_user)
+            await session.flush()
 
-                doctor_profile = DoctorProfile(
-                    user_id=doctor_user.id,
-                    name=application.full_name,
-                    phone=application.phone,
-                    specialization=application.specialization,
-                    experience_years=application.experience_years,
-                    location=application.clinic_address or application.current_clinic,
-                    languages=application.languages_spoken,
-                    bio=application.bio or "",
-                    is_active=False,
-                    # Carry the administrator's decision and its audit trail so
-                    # the profile can be enabled for booking at activation.
-                    credentials_verified=application.credentials_verified,
-                    credentials_verified_at=application.credentials_reviewed_at,
-                    credentials_verified_by=application.credentials_reviewer_id,
-                )
-                session.add(doctor_profile)
-                await session.flush()
+            doctor_profile = DoctorProfile(
+                user_id=doctor_user.id,
+                name=application.full_name,
+                phone=application.phone,
+                specialization=application.specialization,
+                experience_years=application.experience_years,
+                location=application.clinic_address or application.current_clinic,
+                languages=application.languages_spoken,
+                bio=application.bio or "",
+                is_active=False,
+                # Carry the administrator's decision and its audit trail so
+                # the profile can be enabled for booking at activation.
+                credentials_verified=application.credentials_verified,
+                credentials_verified_at=application.credentials_reviewed_at,
+                credentials_verified_by=application.credentials_reviewer_id,
+            )
+            session.add(doctor_profile)
+            await session.flush()
 
-                session.add(
-                    DoctorInvitation(
-                        doctor_id=doctor_profile.id,
-                        code=_hash_token(activation_token),
-                        used=False,
-                        expires_at=now + ACTIVATION_TOKEN_LIFETIME,
-                    )
+            session.add(
+                DoctorInvitation(
+                    doctor_id=doctor_profile.id,
+                    code=_hash_token(activation_token),
+                    used=False,
+                    expires_at=now + ACTIVATION_TOKEN_LIFETIME,
                 )
-                application.user_id = doctor_user.id
-                application.status = DoctorApplicationStatus.APPROVED.value
-                application.admin_reviewer_id = reviewer_id
-                application.admin_reviewed_at = now
-                await session.flush()
+            )
+            application.user_id = doctor_user.id
+            application.status = DoctorApplicationStatus.APPROVED.value
+            application.admin_reviewer_id = reviewer_id
+            application.admin_reviewed_at = now
+            await session.flush()
     except IntegrityError as exc:
         if _is_named_constraint(
             exc,
@@ -1504,79 +1401,62 @@ async def activate_doctor_account(
     their account (and sign in) while ``doctor_profiles.is_active`` stays false,
     which keeps them out of listings and out of booking.
     """
-    if not activation_token or len(activation_token) > 128:
+    if not activation_token or len(activation_token) > MAX_ACTIVATION_TOKEN_LENGTH:
         raise ValueError("Invalid or expired activation token")
-    if len(password) < 8 or len(password) > 128:
+    if len(password) < MIN_PASSWORD_LENGTH or len(password) > MAX_PASSWORD_LENGTH:
         raise ValueError("Password must contain 8-128 characters")
 
     now = datetime.now(UTC)
-    async with get_session_factory()() as session:
-        async with session.begin():
-            result = await session.execute(
-                select(DoctorInvitation)
-                .where(DoctorInvitation.code == _hash_token(activation_token))
-                .with_for_update()
-            )
-            invitation = result.scalar_one_or_none()
-            if (
-                not invitation
-                or invitation.used
-                or _utc_datetime(invitation.expires_at) <= now
-            ):
-                raise ValueError("Invalid or expired activation token")
+    async with get_session_factory()() as session, session.begin():
+        result = await session.execute(
+            select(DoctorInvitation)
+            .where(DoctorInvitation.code == _hash_token(activation_token))
+            .with_for_update()
+        )
+        invitation = result.scalar_one_or_none()
+        if not invitation or invitation.used or _utc_datetime(invitation.expires_at) <= now:
+            raise ValueError("Invalid or expired activation token")
 
-            profile_result = await session.execute(
-                select(DoctorProfile)
-                .where(DoctorProfile.id == invitation.doctor_id)
-                .with_for_update()
-            )
-            doctor_profile = profile_result.scalar_one_or_none()
-            if not doctor_profile:
-                raise ValueError("Invalid or expired activation token")
+        profile_result = await session.execute(
+            select(DoctorProfile).where(DoctorProfile.id == invitation.doctor_id).with_for_update()
+        )
+        doctor_profile = profile_result.scalar_one_or_none()
+        if not doctor_profile:
+            raise ValueError("Invalid or expired activation token")
 
-            user_result = await session.execute(
-                select(User)
-                .where(User.id == doctor_profile.user_id)
-                .with_for_update()
-            )
-            user = user_result.scalar_one_or_none()
-            if not user or user.role != "doctor" or user.is_active:
-                raise ValueError("Invalid or expired activation token")
+        user_result = await session.execute(
+            select(User).where(User.id == doctor_profile.user_id).with_for_update()
+        )
+        user = user_result.scalar_one_or_none()
+        if not user or user.role != "doctor" or user.is_active:
+            raise ValueError("Invalid or expired activation token")
 
-            # The originating application holds the administrator verification
-            # decision; the profile copy is kept in sync with it.
-            application_result = await session.execute(
-                select(DoctorApplication)
-                .where(DoctorApplication.user_id == user.id)
-                .with_for_update()
-            )
-            application = application_result.scalar_one_or_none()
-            verified = bool(
-                application is not None and application.credentials_verified
-            )
+        # The originating application holds the administrator verification
+        # decision; the profile copy is kept in sync with it.
+        application_result = await session.execute(
+            select(DoctorApplication).where(DoctorApplication.user_id == user.id).with_for_update()
+        )
+        application = application_result.scalar_one_or_none()
+        verified = bool(application is not None and application.credentials_verified)
 
-            password_hash = hash_password(password)
-            user.password_hash = password_hash
-            user.is_active = True
-            # Activation grants *account* access only. Bookability requires
-            # administrator-verified clinical credentials; an unverified doctor
-            # activates successfully but stays out of listings and booking.
-            doctor_profile.credentials_verified = verified
-            if verified and application.credentials_reviewer_id is not None:
-                doctor_profile.credentials_verified_at = (
-                    application.credentials_reviewed_at
-                )
-                doctor_profile.credentials_verified_by = (
-                    application.credentials_reviewer_id
-                )
-            doctor_profile.is_active = verified
-            invitation.used = True
-            invitation.used_at = now
+        password_hash = hash_password(password)
+        user.password_hash = password_hash
+        user.is_active = True
+        # Activation grants *account* access only. Bookability requires
+        # administrator-verified clinical credentials; an unverified doctor
+        # activates successfully but stays out of listings and booking.
+        doctor_profile.credentials_verified = verified
+        if verified and application.credentials_reviewer_id is not None:
+            doctor_profile.credentials_verified_at = application.credentials_reviewed_at
+            doctor_profile.credentials_verified_by = application.credentials_reviewer_id
+        doctor_profile.is_active = verified
+        invitation.used = True
+        invitation.used_at = now
+        await session.flush()
+
+        if application is not None:
+            application.activated_at = now
             await session.flush()
-
-            if application is not None:
-                application.activated_at = now
-                await session.flush()
 
     return {
         "message": (
@@ -1601,7 +1481,7 @@ async def pending_activation_deliveries(limit: int = 50) -> list[dict[str, str]]
     find accounts that are approved but not yet activated and re-notify them by
     issuing a fresh single-use token via :func:`reissue_activation_invitation`.
     """
-    if not 1 <= limit <= 200:
+    if not 1 <= limit <= MAX_PENDING_ACTIVATIONS_LIMIT:
         raise ValueError("limit must be between 1 and 200")
 
     now = datetime.now(UTC)
@@ -1644,48 +1524,43 @@ async def reissue_activation_invitation(doctor_id: str) -> dict[str, str]:
     activation_token = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
 
-    async with get_session_factory()() as session:
-        async with session.begin():
-            profile_result = await session.execute(
-                select(DoctorProfile)
-                .where(DoctorProfile.id == parsed_id)
-                .with_for_update()
-            )
-            doctor_profile = profile_result.scalar_one_or_none()
-            if doctor_profile is None:
-                raise ValueError("Doctor not found")
+    async with get_session_factory()() as session, session.begin():
+        profile_result = await session.execute(
+            select(DoctorProfile).where(DoctorProfile.id == parsed_id).with_for_update()
+        )
+        doctor_profile = profile_result.scalar_one_or_none()
+        if doctor_profile is None:
+            raise ValueError("Doctor not found")
 
-            user_result = await session.execute(
-                select(User)
-                .where(User.id == doctor_profile.user_id)
-                .with_for_update()
-            )
-            user = user_result.scalar_one_or_none()
-            if user is None or user.role != "doctor":
-                raise ValueError("Doctor not found")
-            if user.is_active:
-                raise ValueError("Doctor account is already activated")
+        user_result = await session.execute(
+            select(User).where(User.id == doctor_profile.user_id).with_for_update()
+        )
+        user = user_result.scalar_one_or_none()
+        if user is None or user.role != "doctor":
+            raise ValueError("Doctor not found")
+        if user.is_active:
+            raise ValueError("Doctor account is already activated")
 
-            outstanding = await session.execute(
-                select(DoctorInvitation).where(
-                    DoctorInvitation.doctor_id == doctor_profile.id,
-                    DoctorInvitation.used.is_(False),
-                )
+        outstanding = await session.execute(
+            select(DoctorInvitation).where(
+                DoctorInvitation.doctor_id == doctor_profile.id,
+                DoctorInvitation.used.is_(False),
             )
-            for old_invitation in outstanding.scalars().all():
-                old_invitation.used = True
-                old_invitation.used_at = now
+        )
+        for old_invitation in outstanding.scalars().all():
+            old_invitation.used = True
+            old_invitation.used_at = now
 
-            session.add(
-                DoctorInvitation(
-                    doctor_id=doctor_profile.id,
-                    code=_hash_token(activation_token),
-                    used=False,
-                    expires_at=now + ACTIVATION_TOKEN_LIFETIME,
-                )
+        session.add(
+            DoctorInvitation(
+                doctor_id=doctor_profile.id,
+                code=_hash_token(activation_token),
+                used=False,
+                expires_at=now + ACTIVATION_TOKEN_LIFETIME,
             )
-            await session.flush()
-            email = user.email
+        )
+        await session.flush()
+        email = user.email
 
     notification = await _try_notify(
         "doctor_activation_reissued",
@@ -1723,10 +1598,7 @@ async def list_doctors(
     inactive and unverified doctors in order to act on them.
     """
     async with get_session_factory()() as session:
-        query = (
-            select(DoctorProfile)
-            .options(joinedload(DoctorProfile.user))
-        )
+        query = select(DoctorProfile).options(joinedload(DoctorProfile.user))
         if bookable_only:
             query = query.where(
                 DoctorProfile.is_active == True,  # noqa: E712 (SQL expression)
@@ -1742,9 +1614,7 @@ async def list_doctors(
 
         if specialization_filter:
             query = query.where(
-                DoctorProfile.specialization.ilike(
-                    f"%{specialization_filter.strip()}%"
-                )
+                DoctorProfile.specialization.ilike(f"%{specialization_filter.strip()}%")
             )
 
         result = await session.execute(query)
@@ -1797,9 +1667,7 @@ async def create_doctor(
 ):
     """Create a doctor account from an admin operation."""
     async with get_session_factory()() as session:
-        result = await session.execute(
-            select(User).where(User.email == email)
-        )
+        result = await session.execute(select(User).where(User.email == email))
 
         if result.scalar_one_or_none():
             raise ValueError("Email already registered")
@@ -1856,11 +1724,7 @@ async def toggle_doctor_status(doctor_id: str, activate: bool | None = None):
         raise ValueError("Doctor not found")
 
     async with get_session_factory()() as session:
-        result = await session.execute(
-            select(DoctorProfile).where(
-                DoctorProfile.id == parsed_id
-            )
-        )
+        result = await session.execute(select(DoctorProfile).where(DoctorProfile.id == parsed_id))
         doctor = result.scalar_one_or_none()
 
         if not doctor:
@@ -1871,8 +1735,7 @@ async def toggle_doctor_status(doctor_id: str, activate: bool | None = None):
 
         if activate and not doctor.credentials_verified:
             raise ValueError(
-                "Doctor credentials are not verified; verify them before "
-                "enabling booking"
+                "Doctor credentials are not verified; verify them before enabling booking"
             )
 
         doctor.is_active = activate
@@ -1922,16 +1785,16 @@ async def update_doctor(doctor_id: str, updates: dict[str, object]) -> dict:
     for key, value in changes.items():
         expected = _DOCTOR_UPDATE_FIELDS[key]
         if not isinstance(value, expected) or isinstance(value, bool):
-            raise ValueError(f"Field '{key}' must be of type {expected.__name__}")
+            raise ValueError(  # noqa: TRY004 - admin routes and unit tests require ValueError
+                f"Field '{key}' must be of type {expected.__name__}"
+            )
 
     parsed_id = _application_id(doctor_id) if isinstance(doctor_id, str) else doctor_id
     if parsed_id is None:
         raise ValueError("Doctor not found")
 
     async with get_session_factory()() as session:
-        result = await session.execute(
-            select(DoctorProfile).where(DoctorProfile.id == parsed_id)
-        )
+        result = await session.execute(select(DoctorProfile).where(DoctorProfile.id == parsed_id))
         doctor = result.scalar_one_or_none()
 
         if not doctor:
@@ -1968,22 +1831,11 @@ async def list_patients():
 
         return [
             {
-                "id": str(
-                    getattr(patient, "patient_id", patient.user_id)
-                ),
+                "id": str(getattr(patient, "patient_id", patient.user_id)),
                 "name": patient.name,
-                "email": (
-                    patient.user.email
-                    if patient.user
-                    else None
-                ),
+                "email": (patient.user.email if patient.user else None),
                 "phone": patient.phone,
-                "is_active": (
-                    patient.user.is_active
-                    if patient.user
-                    else None
-                ),
+                "is_active": (patient.user.is_active if patient.user else None),
             }
             for patient in patients
         ]
-

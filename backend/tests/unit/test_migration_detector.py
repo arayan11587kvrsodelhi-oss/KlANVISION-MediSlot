@@ -12,14 +12,16 @@ Affected API:
 - scripts.detect_migration_state.MigrationState
 - scripts.detect_migration_state.DetectionResult.is_safe/is_blocked/exit_code
 
-User instruction: "Create mocked unit tests for the migration state detector covering all 11 states. Must use mocked database connections, not connect to PostgreSQL. Test classify_state function with all MigrationState enum values."
+User instruction:
+"Create mocked unit tests for the migration state detector covering all 11
+states. Must use mocked database connections, not connect to PostgreSQL.
+Test classify_state function with all MigrationState enum values."
 """
-import pytest
+
 from scripts.detect_migration_state import (
-    classify_state,
     MigrationState,
+    classify_state,
     normalize_constraint_def,
-    get_expected_exclusion_constraint_def,
 )
 
 

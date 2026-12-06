@@ -1,4 +1,3 @@
-
 """Admin management routes."""
 
 import json
@@ -28,7 +27,6 @@ from app.schemas.doctor_application import (
 from app.services.auth_service import (
     approve_doctor_application,
     create_doctor,
-    get_doctor,
     get_doctor_application,
     list_doctor_applications,
     list_doctors,
@@ -39,8 +37,10 @@ from app.services.auth_service import (
     reject_doctor_application,
     request_more_information,
     toggle_doctor_status,
-    update_doctor as update_doctor_service,
     verify_doctor_application_credentials,
+)
+from app.services.auth_service import (
+    update_doctor as update_doctor_service,
 )
 from app.services.doctor_application_files import resolve_stored_document
 
@@ -66,23 +66,17 @@ async def get_stats():
     session_factory = get_session_factory()
 
     async with session_factory() as session:
-        users = (
-            await session.execute(select(User))
-        ).scalars().all()
+        users = (await session.execute(select(User))).scalars().all()
 
-        doctors = (
-            await session.execute(select(DoctorProfile))
-        ).scalars().all()
+        doctors = (await session.execute(select(DoctorProfile))).scalars().all()
 
-        patients = (
-            await session.execute(select(PatientProfile))
-        ).scalars().all()
+        patients = (await session.execute(select(PatientProfile))).scalars().all()
 
         active_sessions = (
-            await session.execute(
-                select(UserSession).where(UserSession.is_active.is_(True))
-            )
-        ).scalars().all()
+            (await session.execute(select(UserSession).where(UserSession.is_active.is_(True))))
+            .scalars()
+            .all()
+        )
 
     return {
         "totalUsers": len(users),
@@ -131,7 +125,7 @@ async def create_doctor_endpoint(request: Request):
         raise HTTPException(
             status_code=400,
             detail="Invalid JSON request body",
-        )
+        ) from None
 
     email = body.get("email")
     password = body.get("password")
@@ -156,17 +150,16 @@ async def create_doctor_endpoint(request: Request):
             tone=body.get("tone", "blue"),
             slot_minutes=body.get("slot_minutes", 30),
         )
-
-        return {
-            "result": result,
-            "status": "created",
-        }
-
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=str(exc),
         ) from exc
+    else:
+        return {
+            "result": result,
+            "status": "created",
+        }
 
 
 @router.patch(
@@ -183,7 +176,7 @@ async def update_doctor(doctor_id: str, request: Request):
         raise HTTPException(
             status_code=400,
             detail="Invalid JSON request body",
-        )
+        ) from None
 
     allowed_fields = {
         "name",
@@ -197,11 +190,7 @@ async def update_doctor(doctor_id: str, request: Request):
         "experience_years",
     }
 
-    updates = {
-        key: value
-        for key, value in body.items()
-        if key in allowed_fields
-    }
+    updates = {key: value for key, value in body.items() if key in allowed_fields}
 
     if not updates:
         raise HTTPException(
@@ -214,7 +203,10 @@ async def update_doctor(doctor_id: str, request: Request):
     except ValueError as exc:
         message = str(exc)
         status_code = 404 if "not found" in message.lower() else 400
-        raise HTTPException(status_code=status_code, detail=message) from None
+        raise HTTPException(
+            status_code=status_code,
+            detail=message,
+        ) from None
 
 
 @router.patch(
@@ -325,24 +317,18 @@ async def list_appointments_endpoint(
         if status:
             try:
                 status_enum = AppointmentStatus(status)
-                query = query.where(
-                    Appointment.status == status_enum
-                )
+                query = query.where(Appointment.status == status_enum)
             except ValueError:
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid appointment status",
-                )
+                ) from None
 
         if doctor_id:
-            query = query.where(
-                Appointment.doctor_id == doctor_id
-            )
+            query = query.where(Appointment.doctor_id == doctor_id)
 
         if patient_id:
-            query = query.where(
-                Appointment.patient_id == patient_id
-            )
+            query = query.where(Appointment.patient_id == patient_id)
 
         if start_date:
             try:
@@ -354,11 +340,9 @@ async def list_appointments_endpoint(
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid start_date. Expected YYYY-MM-DD.",
-                )
+                ) from None
 
-            query = query.where(
-                Appointment.date >= start_dt
-            )
+            query = query.where(Appointment.date >= start_dt)
 
         if end_date:
             try:
@@ -370,11 +354,9 @@ async def list_appointments_endpoint(
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid end_date. Expected YYYY-MM-DD.",
-                )
+                ) from None
 
-            query = query.where(
-                Appointment.date <= end_dt
-            )
+            query = query.where(Appointment.date <= end_dt)
 
         result = await session.execute(
             query.order_by(
@@ -413,15 +395,9 @@ async def list_appointments_endpoint(
                         else (appointment.history or [])
                     ),
                     "startsAt": (
-                        appointment.starts_at.isoformat()
-                        if appointment.starts_at
-                        else None
+                        appointment.starts_at.isoformat() if appointment.starts_at else None
                     ),
-                    "endsAt": (
-                        appointment.ends_at.isoformat()
-                        if appointment.ends_at
-                        else None
-                    ),
+                    "endsAt": (appointment.ends_at.isoformat() if appointment.ends_at else None),
                 }
                 for appointment in appointments
             ]
@@ -490,6 +466,7 @@ async def admin_get_application_document(
         path = resolve_stored_document(document.storage_filename)
     except ValueError:
         raise HTTPException(status_code=404, detail="Document not found") from None
+
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Document not found")
 

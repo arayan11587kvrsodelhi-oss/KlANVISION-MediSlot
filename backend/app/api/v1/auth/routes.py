@@ -1,4 +1,3 @@
-
 """Authentication routes."""
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -278,10 +277,5 @@ async def password_reset_endpoint(payload: PasswordResetRequest):
     """
 
     return JSONResponse(
-        content={
-            "message": (
-                "If an account exists for that email, "
-                "a reset link has been sent."
-            )
-        }
+        content={"message": ("If an account exists for that email, a reset link has been sent.")}
     )

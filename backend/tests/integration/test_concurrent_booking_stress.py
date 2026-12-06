@@ -1,6 +1,4 @@
-
-"""
-Concurrent Appointment Booking Stress Test for MediSlot.
+"""Concurrent Appointment Booking Stress Test for MediSlot.
 
 Verifies that the PostgreSQL exclusion constraint prevents two patients
 from booking overlapping appointments for the same doctor simultaneously.
@@ -11,17 +9,19 @@ This is a permanent regression test and must remain in the test suite.
 """
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
-    async_sessionmaker,
-    AsyncSession,
     AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
 )
 
+logger = logging.getLogger(__name__)
 
 # Configuration
 NUM_RACES = 20
@@ -167,6 +167,7 @@ async def _create_doctor_and_patients(
     return {
         "doctor_id": doctor_id,
         "patient_ids": patient_ids,
+        "appointment_ids": [],
         "doctor_user_id": doctor_user_id,
         "patient_user_ids": patient_user_ids,
         "doc_email": doc_email,
@@ -179,13 +180,13 @@ async def _cleanup_stress_test(
 ) -> None:
     """Delete all records created by the stress test."""
     async with engine.begin() as conn:
-        await conn.execute(
-            text("""
-                DELETE FROM appointments
-                WHERE doctor_id = :doctor_id
-            """),
-            {"doctor_id": test_data["doctor_id"]},
-        )
+        appointment_ids = test_data["appointment_ids"]
+        if appointment_ids:
+            placeholders = ", ".join(f":aid{i}" for i in range(len(appointment_ids)))
+            await conn.execute(
+                text(f"DELETE FROM appointments WHERE id IN ({placeholders})"),
+                {f"aid{i}": appointment_id for i, appointment_id in enumerate(appointment_ids)},
+            )
 
         await conn.execute(
             text("""
@@ -204,22 +205,31 @@ async def _cleanup_stress_test(
                 {"id": patient_id},
             )
 
-        user_ids = (
-            [test_data["doctor_user_id"]]
-            + test_data["patient_user_ids"]
-        )
+        user_ids = [test_data["doctor_user_id"]] + test_data["patient_user_ids"]
 
-        placeholders = ", ".join(
-            f":uid{i}" for i in range(len(user_ids))
-        )
+        placeholders = ", ".join(f":uid{i}" for i in range(len(user_ids)))
 
         await conn.execute(
             text(f"DELETE FROM users WHERE id IN ({placeholders})"),
-            {
-                f"uid{i}": user_id
-                for i, user_id in enumerate(user_ids)
-            },
+            {f"uid{i}": user_id for i, user_id in enumerate(user_ids)},
         )
+
+
+async def _cleanup_preserving_primary_failure(
+    engine: AsyncEngine,
+    test_data: dict,
+    primary_error: BaseException | None,
+) -> bool:
+    try:
+        await _cleanup_stress_test(engine, test_data)
+    except Exception as cleanup_error:
+        if primary_error is None:
+            raise
+        primary_error.add_note(
+            f"Stress-test cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}"
+        )
+        return False
+    return True
 
 
 async def _run_single_race(
@@ -246,6 +256,7 @@ async def _run_single_race(
 
     async def try_book(task_id: int, patient_idx: int) -> None:
         appt_id = uuid.uuid4()
+        test_data["appointment_ids"].append(appt_id)
         patient_id = test_data["patient_ids"][patient_idx]
 
         try:
@@ -276,9 +287,7 @@ async def _run_single_race(
                         "pat_id": patient_id,
                         "date": starts_at.replace(tzinfo=None),
                         "time": starts_at.time(),
-                        "slot_minutes": int(
-                            (ends_at - starts_at).total_seconds() / 60
-                        ),
+                        "slot_minutes": int((ends_at - starts_at).total_seconds() / 60),
                         "starts_at": starts_at,
                         "ends_at": ends_at,
                     },
@@ -286,15 +295,15 @@ async def _run_single_race(
 
                 await session.commit()
 
-                results["successes"].append({
-                    "task_id": task_id,
-                    "patient_idx": patient_idx,
-                    "appt_id": str(appt_id),
-                })
+                results["successes"].append(
+                    {
+                        "task_id": task_id,
+                        "patient_idx": patient_idx,
+                        "appt_id": str(appt_id),
+                    }
+                )
 
         except Exception as error:
-            # Roll back explicitly if the session is still available.
-            # The context manager closes the session in all cases.
             category = _classify_database_error(error)
             sqlstate = _get_sqlstate(error)
 
@@ -335,16 +344,17 @@ async def _run_single_race(
 
     for task_id, task_result in enumerate(task_results):
         if isinstance(task_result, BaseException):
-            results["other_errors"].append({
-                "task_id": task_id,
-                "error": repr(task_result),
-                "type": type(task_result).__name__,
-            })
+            results["other_errors"].append(
+                {
+                    "task_id": task_id,
+                    "error": repr(task_result),
+                    "type": type(task_result).__name__,
+                }
+            )
 
     return results
 
 
-# These prints are intentional stress-test diagnostics, captured by pytest on failure.
 def _print_stress_test_summary(
     total_successes: int,
     total_constraint_failures: int,
@@ -352,18 +362,18 @@ def _print_stress_test_summary(
     total_other_errors: int,
     duplicate_appointments: int,
 ) -> bool:
-    """Print the aggregate stress-test results and return whether they passed."""
-    print("\n" + "=" * 60)  # noqa: T201
-    print("STRESS TEST SUMMARY")  # noqa: T201
-    print("=" * 60)  # noqa: T201
-    print(f"Total races:            {NUM_RACES}")
-    print(f"Total successes:        {total_successes}")
-    print(f"Total constraint fails: {total_constraint_failures}")
-    print(f"Total deadlocks:        {total_deadlocks}")
-    print(f"Total other errors:     {total_other_errors}")
-    print(f"Duplicate appts in DB:  {duplicate_appointments}")
-    print(f"Expected successes:     {NUM_RACES}")  # noqa: T201
-    print(f"Expected failed attempts: {NUM_RACES}")  # noqa: T201
+    """Log aggregate stress-test results and return whether they passed."""
+    logger.info("%s", "=" * 60)
+    logger.info("STRESS TEST SUMMARY")
+    logger.info("%s", "=" * 60)
+    logger.info("Total races:            %s", NUM_RACES)
+    logger.info("Total successes:        %s", total_successes)
+    logger.info("Total constraint fails: %s", total_constraint_failures)
+    logger.info("Total deadlocks:        %s", total_deadlocks)
+    logger.info("Total other errors:     %s", total_other_errors)
+    logger.info("Duplicate appts in DB:  %s", duplicate_appointments)
+    logger.info("Expected successes:     %s", NUM_RACES)
+    logger.info("Expected failed attempts: %s", NUM_RACES)
 
     success = (
         total_successes == NUM_RACES
@@ -372,27 +382,28 @@ def _print_stress_test_summary(
         and duplicate_appointments == 0
     )
 
-    print(f"\nOVERALL: {'PASS' if success else 'FAIL'}")
+    logger.info("OVERALL: %s", "PASS" if success else "FAIL")
     return success
 
 
 async def run_stress_test(engine: AsyncEngine) -> dict:
     """Run all concurrent appointment booking races."""
-    print("\n" + "=" * 60)  # noqa: T201
-    print("CONCURRENT APPOINTMENT BOOKING STRESS TEST")  # noqa: T201
-    print(  # noqa: T201
-        f"Races: {NUM_RACES}, "
-        f"Concurrent tasks per race: {CONCURRENT_TASKS}"
+    logger.info("%s", "=" * 60)
+    logger.info("CONCURRENT APPOINTMENT BOOKING STRESS TEST")
+    logger.info(
+        "Races: %s, Concurrent tasks per race: %s",
+        NUM_RACES,
+        CONCURRENT_TASKS,
     )
-    print("=" * 60)  # noqa: T201
+    logger.info("%s", "=" * 60)
 
     test_data = await _create_doctor_and_patients(
         engine,
         num_patients=CONCURRENT_TASKS,
     )
 
-    print(f"Created doctor: {test_data['doctor_id']}")
-    print(f"Created patients: {test_data['patient_ids']}")
+    logger.info("Created doctor: %s", test_data["doctor_id"])
+    logger.info("Created patients: %s", test_data["patient_ids"])
 
     all_results = []
     total_successes = 0
@@ -401,14 +412,12 @@ async def run_stress_test(engine: AsyncEngine) -> dict:
     total_other_errors = 0
     duplicate_appointments = 0
 
+    primary_error: BaseException | None = None
     try:
         for race_num in range(1, NUM_RACES + 1):
             days_ahead = 30 + race_num
 
-            starts_at = (
-                datetime.now(UTC)
-                + timedelta(days=days_ahead)
-            ).replace(
+            starts_at = (datetime.now(UTC) + timedelta(days=days_ahead)).replace(
                 hour=14,
                 minute=0,
                 second=0,
@@ -437,29 +446,25 @@ async def run_stress_test(engine: AsyncEngine) -> dict:
             total_deadlocks += deadlocks
             total_other_errors += other_errors
 
-            expected_one_winner = (
-                successes == 1
-                and failures + deadlocks == 1
-                and other_errors == 0
-            )
+            expected_one_winner = successes == 1 and failures + deadlocks == 1 and other_errors == 0
 
             if expected_one_winner:
-                loser_type = (
-                    "exclusion violation"
-                    if failures == 1
-                    else "deadlock"
-                )
-                print(  # noqa: T201
-                    f"  Race {race_num:2d}: PASS - "
-                    f"1 success, 1 {loser_type}"
+                loser_type = "exclusion violation" if failures == 1 else "deadlock"
+                logger.info(
+                    "Race %2d: PASS - 1 success, 1 %s",
+                    race_num,
+                    loser_type,
                 )
             else:
-                print(  # noqa: T201
-                    f"  Race {race_num:2d}: FAIL - "
-                    f"{successes} successes, "
-                    f"{failures} constraint failures, "
-                    f"{deadlocks} deadlocks, "
-                    f"{other_errors} other errors"
+                logger.info(
+                    "Race %2d: FAIL - %s successes, "
+                    "%s constraint failures, %s deadlocks, "
+                    "%s other errors",
+                    race_num,
+                    successes,
+                    failures,
+                    deadlocks,
+                    other_errors,
                 )
 
             async with engine.connect() as conn:
@@ -481,16 +486,24 @@ async def run_stress_test(engine: AsyncEngine) -> dict:
                 appt_count = count.scalar_one()
 
                 if appt_count > 1:
-                    print(  # noqa: T201
-                        f"  Race {race_num:2d}: "
-                        f"DB VERIFICATION FAIL - "
-                        f"{appt_count} appointments!"
+                    logger.error(
+                        "Race %2d: DB VERIFICATION FAIL - %s appointments!",
+                        race_num,
+                        appt_count,
                     )
                     duplicate_appointments += appt_count - 1
 
+    except BaseException as error:
+        primary_error = error
+        raise
     finally:
-        await _cleanup_stress_test(engine, test_data)
-        print("\nCleanup complete.")  # noqa: T201
+        cleanup_succeeded = await _cleanup_preserving_primary_failure(
+            engine,
+            test_data,
+            primary_error,
+        )
+        if cleanup_succeeded:
+            logger.info("Cleanup complete.")
 
     success = _print_stress_test_summary(
         total_successes,

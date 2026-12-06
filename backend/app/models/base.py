@@ -1,10 +1,10 @@
 """Base models and common mixins."""
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
 
-from sqlalchemy import DateTime, UUID, func
+from sqlalchemy import func
 from sqlmodel import Field, SQLModel
 
 
@@ -22,11 +22,11 @@ class TimestampMixin(SQLModel):
     """Mixin for created_at and updated_at timestamps."""
 
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc),
+        default_factory=lambda: datetime.now(UTC),
         sa_column_kwargs={"nullable": False, "server_default": func.now()},
     )
     updated_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc),
+        default_factory=lambda: datetime.now(UTC),
         sa_column_kwargs={"nullable": False, "server_default": func.now(), "onupdate": func.now()},
     )
 
@@ -39,4 +39,6 @@ class SoftDeleteMixin(SQLModel):
 
 
 # Type annotations for common column types
-uuid_pk = Annotated[uuid.UUID, Field(default_factory=uuid.uuid4, primary_key=True, index=True, nullable=False)]
+uuid_pk = Annotated[
+    uuid.UUID, Field(default_factory=uuid.uuid4, primary_key=True, index=True, nullable=False)
+]

@@ -1,13 +1,13 @@
 """Schemas package."""
 
+from app.schemas.appointment import AppointmentCreate, AppointmentListFilter, AppointmentUpdate
 from app.schemas.base import BaseResponse, ErrorResponse
 from app.schemas.user import (
-    UserLogin,
-    SessionResponse,
-    PatientProfileCreate,
     DoctorProfileCreate,
+    PatientProfileCreate,
+    SessionResponse,
+    UserLogin,
 )
-from app.schemas.appointment import AppointmentCreate, AppointmentUpdate, AppointmentListFilter
 
 __all__ = [
     "BaseResponse",

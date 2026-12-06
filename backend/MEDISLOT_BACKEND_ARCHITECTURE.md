@@ -46,7 +46,7 @@ backend/tests/unit/test_appointment_service.py # Service tests (9 tests)
 - appointment_time column stores wall-clock time in doctor local timezone
 - Frontend sends dates/times; backend converts to UTC for storage
 
-### Appointment Overlap Prevention — Three-Layer Defense
+### Appointment Overlap Prevention â€” Three-Layer Defense
 1. Python-level check: Query existing active appointments before insertion
 2. DB unique constraint: (doctor_id, date, appointment_time, slot_minutes) prevents exact duplicates
 3. PostgreSQL exclusion constraint: Range-based overlap detection catches edge cases

@@ -68,6 +68,9 @@ class NotificationResult:
 class _InvalidNotificationToken(Exception):
     """Internal: a notification body contained something token-shaped."""
 
+    def __init__(self) -> None:
+        super().__init__("Refusing to log notification metadata that looks like a credential")
+
 
 _SENSITIVE_MARKERS = (
     "token",
@@ -82,9 +85,7 @@ def _assert_no_secret_logged(value: Any) -> None:
     """Guard against token leakage through the log pipeline."""
     text = str(value).lower()
     if any(marker in text for marker in _SENSITIVE_MARKERS):
-        raise _InvalidNotificationToken(
-            "Refusing to log notification metadata that looks like a credential"
-        )
+        raise _InvalidNotificationToken
 
 
 def _sanitize_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -98,7 +99,7 @@ def _sanitize_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     return safe
 
 
-async def deliver_notification(
+async def deliver_notification(  # noqa: PLR0913 - public notification API signature
     kind: str,
     to_address: str,
     subject: str,

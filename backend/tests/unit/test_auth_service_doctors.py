@@ -11,6 +11,7 @@ class FakeDoctor:
 
     def __init__(self, user_email, name, specialization, tone="blue", slot_minutes=30):
         import uuid as _uuid
+
         self.id = _uuid.uuid4()
         self.user = MagicMock(email=user_email)
         self.name = name
@@ -38,10 +39,22 @@ def test_list_returns_all_required_keys():
     doc = _doctor_to_dict(fake)
 
     expected_keys = {
-        "id", "name", "email", "phone", "specialization",
-        "experienceYears", "location", "languages", "bio",
-        "rating", "reviewCount", "active", "slotMinutes",
-        "availability", "unavailableDates", "tone",
+        "id",
+        "name",
+        "email",
+        "phone",
+        "specialization",
+        "experienceYears",
+        "location",
+        "languages",
+        "bio",
+        "rating",
+        "reviewCount",
+        "active",
+        "slotMinutes",
+        "availability",
+        "unavailableDates",
+        "tone",
     }
     assert set(doc.keys()) == expected_keys
     assert doc["name"] == "Dr. Test"

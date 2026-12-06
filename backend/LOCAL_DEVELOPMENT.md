@@ -160,6 +160,7 @@ $env:PGTEST_PASS = 'medislot_test_local'
 $env:PGTEST_DISPOSABLE_CONFIRM = 'YES'
 $env:TEST_DATABASE_MODE = 'local'
 $env:ALEMBIC_TEST_MODE = '1'
+$env:ALEMBIC_TEST_DATABASE_KIND = 'integration'
 $env:ALEMBIC_TEST_DATABASE_URL = "postgresql+asyncpg://postgres:$env:PGTEST_PASS@localhost:5433/medislot_integration_test"
 
 .\venv\Scripts\python.exe -m alembic upgrade head

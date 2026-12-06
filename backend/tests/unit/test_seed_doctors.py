@@ -1,7 +1,6 @@
 """Tests for the doctor seeding script."""
 
-import json
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -11,11 +10,13 @@ class TestFictionalDoctorsData:
 
     def test_get_fictional_doctors_returns_8_records(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         doctors = _get_fictional_doctors()
         assert len(doctors) == 8
 
     def test_specializations_distribution(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         doctors = _get_fictional_doctors()
         specs = [d["specialization"] for d in doctors]
 
@@ -28,17 +29,27 @@ class TestFictionalDoctorsData:
 
     def test_all_emails_are_fictional_demo_local(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         doctors = _get_fictional_doctors()
         for doc in doctors:
-            assert doc["email"].endswith("@medislot-demo.local"), \
+            assert doc["email"].endswith("@medislot-demo.local"), (
                 f"Email {doc['email']} should use demo domain"
+            )
 
     def test_all_have_required_fields(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         doctors = _get_fictional_doctors()
         required_keys = [
-            "email", "password", "name", "phone", "specialization",
-            "experience_years", "location", "tone", "slot_minutes",
+            "email",
+            "password",
+            "name",
+            "phone",
+            "specialization",
+            "experience_years",
+            "location",
+            "tone",
+            "slot_minutes",
             "timezone_name",
         ]
         for doc in doctors:
@@ -47,25 +58,27 @@ class TestFictionalDoctorsData:
 
     def test_passwords_are_not_empty(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         doctors = _get_fictional_doctors()
         for doc in doctors:
-            assert len(doc["password"]) >= 8, \
-                f"Password too short for {doc['email']}"
+            assert len(doc["password"]) >= 8, f"Password too short for {doc['email']}"
 
     def test_slot_minutes_within_range(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         doctors = _get_fictional_doctors()
         for doc in doctors:
-            assert 5 <= doc["slot_minutes"] <= 120, \
+            assert 5 <= doc["slot_minutes"] <= 120, (
                 f"Slot minutes {doc['slot_minutes']} out of range for {doc['name']}"
+            )
 
     def test_tone_values_are_valid(self):
         from scripts.seed_doctors import _get_fictional_doctors
+
         valid_tones = {"blue", "teal", "violet", "amber", "rose"}
         doctors = _get_fictional_doctors()
         for doc in doctors:
-            assert doc["tone"] in valid_tones, \
-                f"Invalid tone {doc['tone']} for {doc['name']}"
+            assert doc["tone"] in valid_tones, f"Invalid tone {doc['tone']} for {doc['name']}"
 
 
 class TestAvailabilityBuilder:
@@ -73,12 +86,14 @@ class TestAvailabilityBuilder:
 
     def test_build_availability_returns_list_of_dicts(self):
         from scripts.seed_doctors import _build_availability
+
         avail = _build_availability("America/New_York", 30)
         assert isinstance(avail, list)
         assert len(avail) > 0
 
     def test_availability_has_correct_structure(self):
         from scripts.seed_doctors import _build_availability
+
         avail = _build_availability("America/New_York", 30)
         for day in avail:
             assert "day" in day
@@ -88,6 +103,7 @@ class TestAvailabilityBuilder:
 
     def test_availability_times_in_hhmm_format(self):
         from scripts.seed_doctors import _build_availability
+
         avail = _build_availability("America/New_York", 30)
         for day in avail:
             start_parts = day["start"].split(":")
@@ -102,11 +118,13 @@ class TestAvailabilityBuilder:
             assert 0 <= start_m <= 59
             assert 0 <= end_h <= 23
             assert 0 <= end_m <= 59
-            assert end_h * 60 + end_m > start_h * 60 + start_m, \
+            assert end_h * 60 + end_m > start_h * 60 + start_m, (
                 f"End time must be after start time for day {day['day']}"
+            )
 
     def test_availability_excludes_weekends(self):
         from scripts.seed_doctors import _build_availability
+
         avail = _build_availability("America/New_York", 30)
         days = {d["day"] for d in avail}
         # Saturday=6, Sunday=7 should not have slots
@@ -120,7 +138,7 @@ class TestIdempotency:
     @pytest.mark.asyncio
     async def test_skips_existing_emails(self):
         """Running twice should skip existing emails, not create duplicates."""
-        from scripts.seed_doctors import seed_doctors, _get_fictional_doctors
+        from scripts.seed_doctors import _get_fictional_doctors, seed_doctors
 
         mock_session_factory = MagicMock()
         mock_session = MagicMock()
@@ -142,8 +160,10 @@ class TestIdempotency:
         mock_session.flush = AsyncMock()
         mock_session.add = MagicMock()
 
-        with patch("scripts.seed_doctors.get_settings") as mock_settings, \
-             patch("scripts.seed_doctors.get_session_factory", return_value=mock_session_factory):
+        with (
+            patch("scripts.seed_doctors.get_settings") as mock_settings,
+            patch("scripts.seed_doctors.get_session_factory", return_value=mock_session_factory),
+        ):
             mock_settings.return_value = MagicMock(ENVIRONMENT="development")
             summary = await seed_doctors()
 
@@ -169,8 +189,10 @@ class TestIdempotency:
         mock_session.flush = AsyncMock()
         mock_session.commit = AsyncMock()
 
-        with patch("scripts.seed_doctors.get_settings") as mock_settings, \
-             patch("scripts.seed_doctors.get_session_factory", return_value=mock_session_factory):
+        with (
+            patch("scripts.seed_doctors.get_settings") as mock_settings,
+            patch("scripts.seed_doctors.get_session_factory", return_value=mock_session_factory),
+        ):
             mock_settings.return_value = MagicMock(ENVIRONMENT="development")
             summary = await seed_doctors()
 
@@ -211,8 +233,10 @@ class TestEnvironmentProtection:
         mock_session.flush = AsyncMock()
         mock_session.commit = AsyncMock()
 
-        with patch("scripts.seed_doctors.get_settings") as mock_settings, \
-             patch("scripts.seed_doctors.get_session_factory", return_value=mock_session_factory):
+        with (
+            patch("scripts.seed_doctors.get_settings") as mock_settings,
+            patch("scripts.seed_doctors.get_session_factory", return_value=mock_session_factory),
+        ):
             mock_settings.return_value = MagicMock(ENVIRONMENT="development")
             summary = await seed_doctors()
 

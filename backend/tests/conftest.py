@@ -20,8 +20,7 @@ User instruction: Add db_session fixture for unit tests to run against in-memory
 """
 
 import asyncio
-from typing import AsyncGenerator
-from unittest.mock import AsyncMock, MagicMock
+from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
@@ -29,18 +28,15 @@ from sqlalchemy import StaticPool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
-from app.core.config import Settings
-from tests.db_safety import get_test_database_url, validate_pg_version
-
-
 # Import all application models before create_all() so that
 # SQLModel.metadata.tables is populated with every __tablename__-defined model.
 # This must happen before SQLModel.metadata.create_all() below,
 # otherwise metadata.tables is empty and no application tables are created.
 from app.models import __init__ as models_init  # noqa: F401  register models
-
+from tests.db_safety import get_test_database_url, validate_pg_version
 
 # --- Unit test database (in-memory SQLite) ---
+
 
 @pytest_asyncio.fixture(scope="function")
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
@@ -69,6 +65,7 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
 
 # --- Integration test database (PostgreSQL) ---
 
+
 @pytest.fixture(scope="session")
 def integration_db_url() -> str:
     """Provide the integration test database URL, validated at fixture setup time.
@@ -81,27 +78,19 @@ def integration_db_url() -> str:
 
 @pytest.fixture(scope="session")
 def integration_db_version(integration_db_url: str) -> int:
-    """Validate PostgreSQL server version is 17 before integration tests proceed.
+    """Validate the configured PostgreSQL major version before integration tests.
 
     Creates a temporary async engine, queries version(), and validates the major version.
     """
-    import re
-    from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     async def _validate() -> int:
         engine = create_async_engine(integration_db_url, pool_pre_ping=True)
         try:
             async with engine.connect() as conn:
                 result = await conn.execute(text("SELECT version()"))
-                version_string = result.scalar()
-                match = re.search(r"PostgreSQL\s+(\d+)", version_string or "")
-                if not match:
-                    raise RuntimeError(f"Could not parse PostgreSQL version from: {version_string}")
-                major_version = int(match.group(1))
-                if major_version != 17:
-                    raise RuntimeError(f"Expected PostgreSQL 17, got version {major_version}: {version_string}")
-                return major_version
+                return validate_pg_version(result.scalar_one())
         finally:
             await engine.dispose()
 
