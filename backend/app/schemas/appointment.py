@@ -66,7 +66,7 @@ class AvailabilityInput(BaseModel):
     availability: Annotated[
         list[AvailabilityDay], Field(min_length=1, description="At least one working day required")
     ]
-    slot_minutes: Annotated[int, Field(ge=5, le=240, default=30)]
+    slot_minutes: Annotated[int, Field(ge=5, le=120, default=30)]
     unavailable_dates: Annotated[
         list[str], Field(default_factory=list, description="Dates in YYYY-MM-DD format")
     ]

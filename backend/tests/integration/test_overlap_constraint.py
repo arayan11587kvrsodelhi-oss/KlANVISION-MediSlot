@@ -39,7 +39,7 @@ async def _create_doctor_and_patient_in_committed_tx(engine) -> dict:
                 INSERT INTO users (
                     id, created_at, updated_at, email, password_hash, role, is_active
                 )
-                VALUES (:id, NOW(), NOW(), :email, 'hash', 'doctor', true)
+                VALUES (:id, NOW(), NOW(), :email, 'hash', 'DOCTOR', true)
             """),
             {"id": user_id, "email": doc_email},
         )
@@ -67,7 +67,7 @@ async def _create_doctor_and_patient_in_committed_tx(engine) -> dict:
                 INSERT INTO users (
                     id, created_at, updated_at, email, password_hash, role, is_active
                 )
-                VALUES (:id, NOW(), NOW(), :email, 'hash', 'patient', true)
+                VALUES (:id, NOW(), NOW(), :email, 'hash', 'PATIENT', true)
             """),
             {"id": patient_user_id, "email": pat_email},
         )
@@ -184,7 +184,7 @@ async def setup_doctor_and_patient(db_session):
         INSERT INTO users (
                     id, created_at, updated_at, email, password_hash, role, is_active
                 )
-        VALUES (:id, NOW(), NOW(), :email, 'hash', 'doctor', true)
+        VALUES (:id, NOW(), NOW(), :email, 'hash', 'DOCTOR', true)
     """),
         {"id": user_id, "email": doc_email},
     )
@@ -211,7 +211,7 @@ async def setup_doctor_and_patient(db_session):
         INSERT INTO users (
                     id, created_at, updated_at, email, password_hash, role, is_active
                 )
-        VALUES (:id, NOW(), NOW(), :email, 'hash', 'patient', true)
+        VALUES (:id, NOW(), NOW(), :email, 'hash', 'PATIENT', true)
     """),
         {"id": patient_user_id, "email": pat_email},
     )
@@ -250,7 +250,7 @@ async def setup_second_doctor(db_session, setup_doctor_and_patient):
         INSERT INTO users (
                     id, created_at, updated_at, email, password_hash, role, is_active
                 )
-        VALUES (:id, NOW(), NOW(), :email, 'hash', 'doctor', true)
+        VALUES (:id, NOW(), NOW(), :email, 'hash', 'DOCTOR', true)
     """),
         {"id": user_id, "email": doc_email},
     )

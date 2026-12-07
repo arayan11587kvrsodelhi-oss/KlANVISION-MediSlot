@@ -52,6 +52,7 @@ def _clear_database_environment(monkeypatch):
         "PGDATABASE",
         "PGTEST_PASS",
         "PGTEST_DISPOSABLE_CONFIRM",
+        "PGTEST_LOCAL_PORT",
         "TEST_DATABASE_MODE",
         "NEON_TEST_DATABASE_URL",
         "NEON_TEST_ALLOWED_HOSTS",

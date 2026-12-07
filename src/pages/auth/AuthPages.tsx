@@ -546,8 +546,6 @@ export function DoctorApplicationForm() {
     clinicAddress: "",
     languagesSpoken: [],
     bio: "",
-    password: "",
-    confirmPassword: "",
   });
 
   const [openLanguagesDropdown, setOpenLanguagesDropdown] =

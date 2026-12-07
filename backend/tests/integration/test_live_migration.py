@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.safety import (
     MIGRATION_TEST_DATABASE_NAME,
+    _get_local_test_port,
     get_migration_test_database_url,
     validate_pg_version,
 )
@@ -33,7 +34,7 @@ from tests.integration.test_overlap_constraint import (
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_NAME = MIGRATION_TEST_DATABASE_NAME
 TEST_DATABASE_HOST = "localhost"
-TEST_DATABASE_PORT = 5433
+TEST_DATABASE_PORT = _get_local_test_port()
 BASE_REVISION = "001_initial"
 CURRENT_HEAD_REVISION = "008_doctor_credentials_verification"
 LOCAL_MODE_ERROR = "The live migration test requires local test database mode."

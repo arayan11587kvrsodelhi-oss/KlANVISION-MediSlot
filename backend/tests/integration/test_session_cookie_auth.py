@@ -123,7 +123,7 @@ async def test_expired_session_cookie_is_rejected(client, integration_engine):
     async with integration_engine.begin() as conn:
         await conn.execute(
             text(
-                "UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 hour' "
+                "UPDATE user_sessions SET expires_at = (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 hour' "
                 "WHERE user_id = (SELECT id FROM users WHERE email = :email)"
             ),
             {"email": email},
@@ -236,7 +236,7 @@ async def test_appointment_book_list_reschedule_cancel_workflow(client, integrat
             text(
                 "INSERT INTO users (id, created_at, updated_at, email, password_hash, "
                 "role, is_active) "
-                "VALUES (:id, NOW(), NOW(), :email, :pw, 'doctor', true)"
+                "VALUES (:id, NOW(), NOW(), :email, :pw, 'DOCTOR', true)"
             ),
             {"id": doc_user_id, "email": doc_email, "pw": hash_password("DocPass123!")},
         )

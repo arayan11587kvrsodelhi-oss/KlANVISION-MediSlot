@@ -89,7 +89,7 @@ async def main() -> int:
                 """
                 INSERT INTO users (id, created_at, updated_at, email, password_hash,
                                    role, is_active)
-                VALUES (gen_random_uuid(), NOW(), NOW(), $1, $2, 'admin', TRUE)
+                VALUES (gen_random_uuid(), NOW(), NOW(), $1, $2, 'ADMIN', TRUE)
                 ON CONFLICT (email) DO UPDATE
                     SET updated_at = NOW()
                 RETURNING id
@@ -103,7 +103,7 @@ async def main() -> int:
                 """
                 INSERT INTO users (id, created_at, updated_at, email, password_hash,
                                    role, is_active)
-                VALUES (gen_random_uuid(), NOW(), NOW(), $1, $2, 'doctor', TRUE)
+                VALUES (gen_random_uuid(), NOW(), NOW(), $1, $2, 'DOCTOR', TRUE)
                 ON CONFLICT (email) DO UPDATE
                     SET updated_at = NOW(), is_active = TRUE
                 RETURNING id

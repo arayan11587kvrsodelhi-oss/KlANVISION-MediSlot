@@ -20,7 +20,11 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _utc_datetime(value: datetime) -> datetime:
-    """Normalize naive or aware database datetimes to UTC for safe comparison."""
+    """Normalize naive or aware database datetimes to UTC for safe comparison.
+
+    Database stores naive timestamps (TIMESTAMP WITHOUT TIME ZONE).
+    We treat them as UTC since the application layer uses UTC consistently.
+    """
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)

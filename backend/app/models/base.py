@@ -14,7 +14,6 @@ class UUIDModel(SQLModel):
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
         primary_key=True,
-        sa_column_kwargs={"index": True},
     )
 
 

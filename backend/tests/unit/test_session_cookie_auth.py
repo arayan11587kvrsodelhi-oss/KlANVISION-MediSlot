@@ -107,7 +107,7 @@ def _cookie_request_header(value="opaque-cookie"):
     )
 
 
-def _user(role="patient"):
+def _user(role="PATIENT"):
     return SimpleNamespace(
         id=uuid4(),
         email="cookie@example.com",

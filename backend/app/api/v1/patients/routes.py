@@ -9,6 +9,7 @@ from app.core.dependencies import get_current_user
 from app.db.session import get_session_factory
 from app.models.appointment import Appointment
 from app.models.user import PatientProfile, SavedDoctor, User, UserRole
+from app.services.auth_service import _normalized_role
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
 
@@ -23,7 +24,7 @@ async def get_my_profile(user: User = Depends(get_current_user)):
     return {
         "id": str(user.id),
         "email": user.email,
-        "role": user.role,
+        "role": _normalized_role(user),
     }
 
 
@@ -104,7 +105,11 @@ async def get_my_appointments(user: User = Depends(get_current_user)):
                 {
                     "id": str(a.id),
                     "doctor_id": str(a.doctor_id),
-                    "date": a.date.isoformat() if hasattr(a.date, "isoformat") else str(a.date),
+                    "date": (
+                        a.date.date().isoformat()
+                        if isinstance(a.date, datetime)
+                        else (a.date.isoformat() if hasattr(a.date, "isoformat") else str(a.date))
+                    ),
                     "time": str(a.appointment_time) if a.appointment_time else "unknown",
                     "status": a.status.value if hasattr(a.status, "value") else str(a.status),
                     "reason": a.reason or "",

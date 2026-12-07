@@ -38,6 +38,7 @@ from app.services.auth_service import (
     request_more_information,
     toggle_doctor_status,
     verify_doctor_application_credentials,
+    verify_doctor_profile_credentials,
 )
 from app.services.auth_service import (
     update_doctor as update_doctor_service,
@@ -374,9 +375,13 @@ async def list_appointments_endpoint(
                     "doctor_id": str(appointment.doctor_id),
                     "patient_id": str(appointment.patient_id),
                     "date": (
-                        appointment.date.isoformat()
-                        if hasattr(appointment.date, "isoformat")
-                        else str(appointment.date)
+                        appointment.date.date().isoformat()
+                        if isinstance(appointment.date, datetime)
+                        else (
+                            appointment.date.isoformat()
+                            if hasattr(appointment.date, "isoformat")
+                            else str(appointment.date)
+                        )
                     ),
                     "time": (
                         str(appointment.appointment_time)
@@ -529,6 +534,26 @@ async def admin_verify_application_credentials(
     try:
         return await verify_doctor_application_credentials(
             str(application_id),
+            administrator.id,
+            payload.verified,
+        )
+    except ValueError as exc:
+        raise _application_http_error(exc) from None
+
+
+@router.post(
+    "/doctors/{doctor_id}/credentials-verification",
+    summary="Verify or revoke clinical credentials on a doctor profile",
+)
+async def admin_verify_doctor_profile_credentials(
+    doctor_id: UUID,
+    payload: CredentialVerification,
+    administrator: User = Depends(require_admin),
+) -> dict:
+    """Explicitly record attributable clinical verification for legacy/direct doctor profiles."""
+    try:
+        return await verify_doctor_profile_credentials(
+            str(doctor_id),
             administrator.id,
             payload.verified,
         )

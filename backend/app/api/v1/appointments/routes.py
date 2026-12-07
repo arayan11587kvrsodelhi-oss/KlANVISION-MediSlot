@@ -368,9 +368,9 @@ async def reschedule_patient_appointment(
                 "note": f"Rescheduled to {new_date_str} at {new_time_str}",
             }
         )
-        apt.previous_slot_date = apt.date
+        apt.previous_slot_date = apt.date.date() if isinstance(apt.date, datetime) else apt.date
         apt.previous_slot_time = apt.appointment_time
-        apt.date = datetime.combine(target_date, _time_type.min)
+        apt.date = target_date
         apt.appointment_time = target_time
         apt.starts_at = utc_start
         apt.ends_at = utc_end

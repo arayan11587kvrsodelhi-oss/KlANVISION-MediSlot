@@ -17,6 +17,10 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy import (
+    Enum as SAEnum,
+)
+from sqlalchemy.orm import validates
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.models.base import TimestampMixin, UUIDModel
@@ -28,9 +32,9 @@ if TYPE_CHECKING:
 class UserRole(str, PyEnum):
     """User roles in the system."""
 
-    PATIENT = "patient"
-    DOCTOR = "doctor"
-    ADMIN = "admin"
+    PATIENT = "PATIENT"
+    DOCTOR = "DOCTOR"
+    ADMIN = "ADMIN"
 
 
 class User(UUIDModel, TimestampMixin, SQLModel, table=True):
@@ -38,14 +42,26 @@ class User(UUIDModel, TimestampMixin, SQLModel, table=True):
 
     __tablename__ = "users"
     __table_args__ = (
-        Index("ix_users_email_unique", "email", unique=True),
+        UniqueConstraint("email", name="uq_users_email"),
+        Index("ix_users_email_lower", text("lower(email)")),
         Index("ix_users_role", "role"),
         Index("ix_users_active", "is_active"),
     )
 
-    email: str = Field(sa_column=String(255, collation="C"))
-    password_hash: str = Field(sa_column=String(255))
-    role: str = Field(sa_column=String(20))
+    email: str = Field(sa_column=Column(String(255), nullable=False))
+    password_hash: str = Field(sa_column=Column(String(255), nullable=False))
+    role: UserRole = Field(
+        sa_column=Column(
+            SAEnum(
+                UserRole,
+                name="userrole",
+                native_enum=False,
+                values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            ),
+            nullable=False,
+        )
+    )
+
     is_active: bool = Field(default=True)
     last_login_at: datetime | None = Field(default=None)
 
@@ -79,12 +95,11 @@ class PatientProfile(UUIDModel, TimestampMixin, SQLModel, table=True):
     """Patient-specific profile information."""
 
     __tablename__ = "patient_profiles"
-    __table_args__ = (Index("ix_patient_profiles_user_id", "user_id", unique=True),)
 
     user_id: uuid.UUID = Field(foreign_key="users.id", unique=True, ondelete="CASCADE")
-    name: str = Field(sa_column=String(255))
-    phone: str = Field(sa_column=String(50))
-    date_of_birth: datetime = Field(sa_column=DateTime(timezone=False))
+    name: str = Field(sa_column=Column(String(255), nullable=False))
+    phone: str = Field(sa_column=Column(String(50), nullable=False))
+    date_of_birth: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     registered_on: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     user: User = Relationship(back_populates="patient_profile")
@@ -99,27 +114,48 @@ class DoctorProfile(UUIDModel, TimestampMixin, SQLModel, table=True):
 
     __tablename__ = "doctor_profiles"
     __table_args__ = (
-        Index("ix_doctor_profiles_user_id", "user_id", unique=True),
         Index("ix_doctor_profiles_specialization", "specialization"),
         Index("ix_doctor_profiles_active", "is_active"),
+        CheckConstraint(
+            "experience_years >= 0 AND experience_years <= 60",
+            name="chk_doctor_exp_years",
+        ),
+        CheckConstraint(
+            "slot_minutes >= 5 AND slot_minutes <= 120",
+            name="chk_doctor_slot_minutes",
+        ),
+        CheckConstraint(
+            "rating >= 0 AND rating <= 5",
+            name="chk_doctor_rating",
+        ),
     )
 
     user_id: uuid.UUID = Field(foreign_key="users.id", unique=True, ondelete="CASCADE")
-    name: str = Field(sa_column=String(255))
-    phone: str = Field(sa_column=String(50))
-    specialization: str = Field(sa_column=String(100))
+    name: str = Field(sa_column=Column(String(255), nullable=False))
+    phone: str = Field(sa_column=Column(String(50), nullable=False))
+    specialization: str = Field(sa_column=Column(String(100), nullable=False))
     experience_years: int = Field(default=0, ge=0, le=60)
-    location: str = Field(sa_column=String(500))
-    languages: str = Field(default="English")
-    bio: str = Field(default="")
+    location: str = Field(sa_column=Column(String(500), nullable=False))
+    languages: str = Field(default="English", sa_column=Column(Text, nullable=False))
+    bio: str = Field(default="", sa_column=Column(Text, nullable=False))
     rating: float = Field(default=0.0, ge=0.0, le=5.0)
     review_count: int = Field(default=0, ge=0)
     is_active: bool = Field(default=True)
     slot_minutes: int = Field(default=30, ge=5, le=120)
-    tone: str = Field(sa_column=String(20), default="blue")
-    timezone_name: str = Field(sa_column=String(50), default="UTC")
-    availability: str = Field(default="[]")
-    unavailable_dates: str = Field(default="[]")
+    tone: str = Field(default="blue", sa_column=Column(String(20), nullable=False))
+    timezone_name: str = Field(
+        default="UTC",
+        sa_column=Column(String(50), nullable=False, server_default=text("'UTC'")),
+    )
+    availability: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    unavailable_dates: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+
+    @validates("slot_minutes")
+    def _validate_slot_minutes(self, _key: str, value: int) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not 5 <= value <= 120:
+            raise ValueError("slot_minutes must be an integer between 5 and 120")
+        return value
+
     # Clinical credential verification is deliberately independent of account
     # activation (is_active). A doctor may sign in with an activated account while
     # remaining unbookable until an administrator verifies medical registration
@@ -164,16 +200,15 @@ class AdminProfile(UUIDModel, TimestampMixin, SQLModel, table=True):
     """Admin-specific profile information."""
 
     __tablename__ = "admin_profiles"
-    __table_args__ = (Index("ix_admin_profiles_user_id", "user_id", unique=True),)
 
     user_id: uuid.UUID = Field(foreign_key="users.id", unique=True, ondelete="CASCADE")
-    name: str = Field(sa_column=String(255))
+    name: str = Field(sa_column=Column(String(255), nullable=False))
 
     user: User = Relationship(back_populates="admin_profile")
 
 
 class SavedDoctor(UUIDModel, TimestampMixin, SQLModel, table=True):
-    """Patient\'s saved/favorite doctors."""
+    """Patient's saved/favorite doctors."""
 
     __tablename__ = "saved_doctors"
     __table_args__ = (
@@ -195,17 +230,16 @@ class UserSession(UUIDModel, TimestampMixin, SQLModel, table=True):
     __tablename__ = "user_sessions"
     __table_args__ = (
         Index("ix_user_sessions_user_id", "user_id"),
-        Index("ix_user_sessions_token", "token", unique=True),
         Index("ix_user_sessions_active", "is_active"),
     )
 
     user_id: uuid.UUID = Field(foreign_key="users.id", ondelete="CASCADE")
-    token: str = Field(sa_column=String(512))
-    csrf_token: str = Field(sa_column=String(128))
+    token: str = Field(sa_column=Column(String(512), nullable=False, unique=True))
+    csrf_token: str = Field(sa_column=Column(String(128), nullable=False))
     expires_at: datetime = Field(index=True)
     is_active: bool = Field(default=True)
-    ip_address: str | None = Field(default=None, sa_column=String(45))
-    user_agent: str | None = Field(default=None, sa_column=String(500))
+    ip_address: str | None = Field(default=None, sa_column=Column(String(45), nullable=True))
+    user_agent: str | None = Field(default=None, sa_column=Column(String(500), nullable=True))
 
     user: User = Relationship(back_populates="sessions")
 
@@ -215,13 +249,12 @@ class DoctorInvitation(UUIDModel, TimestampMixin, SQLModel, table=True):
 
     __tablename__ = "doctor_invitations"
     __table_args__ = (
-        Index("ix_doctor_invitations_code", "code", unique=True),
         Index("ix_doctor_invitations_doctor_id", "doctor_id"),
         Index("ix_doctor_invitations_used", "used"),
     )
 
     doctor_id: uuid.UUID = Field(foreign_key="doctor_profiles.id", ondelete="CASCADE")
-    code: str = Field(sa_column=String(64))
+    code: str = Field(sa_column=Column(String(64), nullable=False, unique=True))
     used: bool = Field(default=False)
     used_at: datetime | None = Field(default=None)
     expires_at: datetime
@@ -288,11 +321,11 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
         ),
     )
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True, index=True)
     user_id: uuid.UUID | None = Field(
         default=None, foreign_key="users.id", nullable=True, unique=True
     )
-    # Link to existing user if approved
+
+    # Link to existing user if approved.
     status: str = Field(
         default=DoctorApplicationStatus.PENDING.value,
         sa_column=Column(
@@ -367,7 +400,7 @@ class DoctorApplication(UUIDModel, TimestampMixin, SQLModel, table=True):
         ),
     )
 
-    # Relationships
+    # Relationships.
     user: User | None = Relationship(
         back_populates="doctor_application",
         sa_relationship_kwargs={

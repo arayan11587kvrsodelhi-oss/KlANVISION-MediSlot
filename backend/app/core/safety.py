@@ -24,6 +24,9 @@ MIGRATION_TEST_DATABASE_NAME = "medislot_migration_test"
 _PG_DRIVER = "postgresql+asyncpg"
 _PG_HOST = "localhost"
 _PG_PORT = 5433
+_WINDOWS_PG_PORT = 5432
+_ALLOWED_LOCAL_TEST_PORTS = frozenset({_PG_PORT, 5434, 5435})
+_LOCAL_TEST_PORT_ENV = "PGTEST_LOCAL_PORT"
 _PG_USER = "postgres"
 
 _EXPECTED_PG_MAJOR_VERSION = 18
@@ -80,12 +83,15 @@ class UnapprovedDatabaseNameError(DatabaseSafetyError):
 class InvalidLocalDatabasePortError(DatabaseSafetyError):
     """Raised when local tests use a port other than the approved PostgreSQL port."""
 
-    def __init__(self, port: int) -> None:
-        super().__init__(
-            f"Integration tests (local mode) require port {_PG_PORT} "
-            f"(Docker PostgreSQL 18), got {port}. "
-            "Port 5432 is reserved for native Windows PostgreSQL."
-        )
+    def __init__(self, port: int, expected_port: int) -> None:
+        if port == _WINDOWS_PG_PORT:
+            message = "Port 5432 is reserved for native Windows PostgreSQL."
+        else:
+            message = (
+                f"Integration tests (local mode) require port {expected_port} "
+                f"(Docker PostgreSQL 18), got {port}."
+            )
+        super().__init__(message)
 
 
 class InvalidDatabaseUrlFormat(DatabaseSafetyError):
@@ -108,6 +114,26 @@ def _get_test_database_mode() -> str:
     return os.environ.get("TEST_DATABASE_MODE", "local")
 
 
+def _get_local_test_port() -> int:
+    """Return the approved Docker test port, defaulting to the shared test port."""
+    raw_port = os.environ.get(_LOCAL_TEST_PORT_ENV)
+    if raw_port is None or raw_port == "":
+        return _PG_PORT
+
+    try:
+        port = int(raw_port)
+    except ValueError as exc:
+        allowed_ports = ", ".join(str(value) for value in sorted(_ALLOWED_LOCAL_TEST_PORTS))
+        raise DatabaseSafetyError(
+            f"{_LOCAL_TEST_PORT_ENV} must be one of the approved local ports: {allowed_ports}."
+        ) from exc
+
+    if port not in _ALLOWED_LOCAL_TEST_PORTS:
+        raise InvalidLocalDatabasePortError(port, _PG_PORT)
+
+    return port
+
+
 def validate_db_name(db_name: str) -> str:
     """Validate a database name against the explicit disposable allowlist."""
     normalized = db_name.strip()
@@ -121,13 +147,14 @@ def validate_host_port(host: str, port: int) -> tuple[str, int]:
     mode = _get_test_database_mode()
 
     if mode == "local":
+        expected_port = _get_local_test_port()
         if host != _PG_HOST:
             raise DatabaseSafetyError(
                 f"Integration tests (local mode) require host '{_PG_HOST}', "
                 f"got '{host}'. Remote or non-localhost databases are not permitted."
             )
-        if port != _PG_PORT:
-            raise InvalidLocalDatabasePortError(port)
+        if port != expected_port:
+            raise InvalidLocalDatabasePortError(port, expected_port)
 
     elif mode == "remote":
         if not host or not port:
@@ -452,7 +479,8 @@ def build_test_database_url() -> str:
         password = os.environ.get("PGTEST_PASS", "")
         validate_password(password)
 
-        host, port = validate_host_port(_PG_HOST, _PG_PORT)
+        port = _get_local_test_port()
+        host, port = validate_host_port(_PG_HOST, port)
         validate_driver(_PG_DRIVER)
 
         url = URL.create(
@@ -502,7 +530,8 @@ def build_migration_test_database_url() -> str:
     password = os.environ.get("PGTEST_PASS", "")
     validate_password(password)
 
-    host, port = validate_host_port(_PG_HOST, _PG_PORT)
+    port = _get_local_test_port()
+    host, port = validate_host_port(_PG_HOST, port)
     validate_driver(_PG_DRIVER)
 
     url = URL.create(

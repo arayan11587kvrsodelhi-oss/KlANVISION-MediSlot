@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.engine import make_url
 
-from app.core.safety import _get_neon_test_allowed_hosts, _parse_database_url
+from app.core.safety import _get_local_test_port, _get_neon_test_allowed_hosts, _parse_database_url
 from tests.db_safety import (
     _ALLOWED_PG_DBS,
     _EXPECTED_PG_MAJOR_VERSION,
@@ -38,7 +38,7 @@ from tests.db_safety import (
 
 # Independent expected values: avoid deriving test expectations from the
 # implementation constants being tested.
-EXPECTED_TEST_DB_PORT = 5433
+EXPECTED_TEST_DB_PORT = 5434
 EXPECTED_POSTGRES_MAJOR_VERSION = 18
 
 # Common remote-mode helper environment variables for passing tests.
@@ -157,6 +157,37 @@ class TestValidateHostPort:
             ),
         ):
             validate_host_port("localhost", 5434)
+
+    def test_explicit_additional_local_port_is_allowed(self):
+        with patch.dict(
+            os.environ,
+            {"TEST_DATABASE_MODE": "local", "PGTEST_LOCAL_PORT": "5434"},
+            clear=True,
+        ):
+            assert _get_local_test_port() == 5434
+            assert validate_host_port("localhost", 5434) == ("localhost", 5434)
+
+    def test_non_local_host_is_rejected_with_additional_local_port(self):
+        with (
+            patch.dict(
+                os.environ,
+                {"TEST_DATABASE_MODE": "local", "PGTEST_LOCAL_PORT": "5434"},
+                clear=True,
+            ),
+            pytest.raises(DatabaseSafetyError, match="Remote or non-localhost"),
+        ):
+            validate_host_port("db.neon.tech", 5434)
+
+    def test_unapproved_local_port_override_is_rejected(self):
+        with (
+            patch.dict(
+                os.environ,
+                {"TEST_DATABASE_MODE": "local", "PGTEST_LOCAL_PORT": "5436"},
+                clear=True,
+            ),
+            pytest.raises(DatabaseSafetyError, match="require port 5433"),
+        ):
+            validate_host_port("localhost", 5436)
 
     def test_correct_host_and_port_remote(self):
         # Remote mode allows different host/port values from the Neon URL.
@@ -506,6 +537,23 @@ class TestBuildMigrationTestDatabaseUrl:
             assert parsed.drivername == "postgresql+asyncpg"
             assert parsed.host == "localhost"
             assert parsed.port == _PG_PORT
+            assert parsed.database == MIGRATION_TEST_DATABASE_NAME
+
+    def test_builds_url_with_an_explicit_additional_local_port(self):
+        with patch.dict(
+            os.environ,
+            {
+                "TEST_DATABASE_MODE": "local",
+                "PGDATABASE": MIGRATION_TEST_DATABASE_NAME,
+                "PGTEST_PASS": "testpass",
+                "PGTEST_DISPOSABLE_CONFIRM": "YES",
+                "PGTEST_LOCAL_PORT": "5434",
+            },
+            clear=True,
+        ):
+            parsed = make_url(build_migration_test_database_url())
+            assert parsed.host == "localhost"
+            assert parsed.port == 5434
             assert parsed.database == MIGRATION_TEST_DATABASE_NAME
 
     @pytest.mark.parametrize(
@@ -1303,7 +1351,7 @@ class TestConstants:
         assert _PG_HOST == "localhost"
 
     def test_pg_port_is_5433(self):
-        assert _PG_PORT == EXPECTED_TEST_DB_PORT
+        assert _PG_PORT == 5433  # Default port in constants
 
     def test_pg_driver_is_asyncpg(self):
         assert _PG_DRIVER == "postgresql+asyncpg"

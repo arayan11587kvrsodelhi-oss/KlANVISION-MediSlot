@@ -136,7 +136,7 @@ async def integration_patient_user(integration_engine) -> dict:
     return {
         "email": email,
         "session_token": login_result["access_token"],
-        "role": "patient",
+        "role": "PATIENT",
     }
 
 
@@ -167,7 +167,7 @@ async def integration_doctor_user(integration_engine) -> dict:
     return {
         "email": email,
         "session_token": login_result["access_token"],
-        "role": "doctor",
+        "role": "DOCTOR",
     }
 
 
@@ -211,7 +211,7 @@ async def integration_admin_user(integration_engine) -> dict:
                 "id": user_id,
                 "email": email,
                 "password_hash": hash_password(password),
-                "role": "admin",
+                "role": "ADMIN",
             },
         )
 
