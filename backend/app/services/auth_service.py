@@ -32,6 +32,7 @@ from app.models.user import (
     UserRole,
     UserSession,
 )
+from app.services.appointment_service import AppointmentServiceError, validate_slot_minutes
 from app.services.doctor_application_files import StoredDocument
 from app.services.outbox import (
     NotificationDeliveryError,
@@ -280,6 +281,11 @@ async def register_doctor(
     slot_minutes=30,
 ):
     """Register a doctor and create their initial session."""
+    try:
+        validate_slot_minutes(slot_minutes)
+    except AppointmentServiceError as exc:
+        raise ValueError(str(exc)) from exc
+
     async with get_session_factory()() as session:
         result = await session.execute(select(User).where(User.email == email))
 
@@ -1213,6 +1219,45 @@ def _apply_credential_verification(
     doctor_profile.credentials_verified_by = reviewer_id
 
 
+async def verify_doctor_profile_credentials(
+    doctor_id: str,
+    reviewer_id: UUID,
+    verified: bool,
+) -> dict[str, Any]:
+    """Record attributable administrator verification directly on a doctor profile.
+
+    Supports legacy doctor profiles that pre-date ``doctor_applications`` while
+    requiring both a reviewer ID and an explicit review timestamp.
+    """
+    parsed_id = _application_id(doctor_id) if isinstance(doctor_id, str) else doctor_id
+    if parsed_id is None:
+        raise ValueError("Doctor not found")
+
+    reviewed_at = datetime.now(UTC)
+    async with get_session_factory()() as session, session.begin():
+        result = await session.execute(
+            select(DoctorProfile).where(DoctorProfile.id == parsed_id).with_for_update()
+        )
+        doctor_profile = result.scalar_one_or_none()
+        if doctor_profile is None:
+            raise ValueError("Doctor not found")
+
+        _apply_credential_verification(
+            doctor_profile,
+            verified=verified,
+            reviewer_id=reviewer_id,
+            reviewed_at=reviewed_at,
+        )
+        await session.flush()
+
+    return {
+        "doctor_id": str(doctor_profile.id),
+        "credentials_verified": doctor_profile.credentials_verified,
+        "credentials_verified_by": str(reviewer_id),
+        "credentials_verified_at": reviewed_at.isoformat(),
+    }
+
+
 async def reject_doctor_application(
     application_id: str,
     reviewer_id: UUID,
@@ -1359,6 +1404,7 @@ async def approve_doctor_application(
                 "uq_users_email",
                 "ix_doctor_profiles_user_id",
                 "uq_doctor_profiles_user_id",
+                "doctor_profiles_user_id_key",
             },
         ):
             raise ValueError("A doctor account already exists for this email") from None
@@ -1438,7 +1484,12 @@ async def activate_doctor_account(
             select(DoctorApplication).where(DoctorApplication.user_id == user.id).with_for_update()
         )
         application = application_result.scalar_one_or_none()
-        verified = bool(application is not None and application.credentials_verified)
+        verified = bool(
+            application is not None
+            and application.credentials_verified
+            and application.credentials_reviewer_id is not None
+            and application.credentials_reviewed_at is not None
+        )
 
         password_hash = hash_password(password)
         user.password_hash = password_hash
@@ -1447,7 +1498,7 @@ async def activate_doctor_account(
         # administrator-verified clinical credentials; an unverified doctor
         # activates successfully but stays out of listings and booking.
         doctor_profile.credentials_verified = verified
-        if verified and application.credentials_reviewer_id is not None:
+        if verified:
             doctor_profile.credentials_verified_at = application.credentials_reviewed_at
             doctor_profile.credentials_verified_by = application.credentials_reviewer_id
         doctor_profile.is_active = verified
@@ -1667,6 +1718,11 @@ async def create_doctor(
     slot_minutes=30,
 ):
     """Create a doctor account from an admin operation."""
+    try:
+        validate_slot_minutes(slot_minutes)
+    except AppointmentServiceError as exc:
+        raise ValueError(str(exc)) from exc
+
     async with get_session_factory()() as session:
         result = await session.execute(select(User).where(User.email == email))
 
@@ -1793,6 +1849,12 @@ async def update_doctor(doctor_id: str, updates: dict[str, object]) -> dict:
     parsed_id = _application_id(doctor_id) if isinstance(doctor_id, str) else doctor_id
     if parsed_id is None:
         raise ValueError("Doctor not found")
+
+    if "slot_minutes" in changes:
+        try:
+            validate_slot_minutes(changes["slot_minutes"])
+        except AppointmentServiceError as exc:
+            raise ValueError(str(exc)) from exc
 
     async with get_session_factory()() as session:
         result = await session.execute(select(DoctorProfile).where(DoctorProfile.id == parsed_id))

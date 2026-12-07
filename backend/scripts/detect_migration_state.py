@@ -18,9 +18,9 @@ from sqlalchemy.engine import URL
 # Import centralized safety functions
 from tests.db_safety import (
     _PG_HOST,
-    _PG_PORT,
     _PG_USER,
     DatabaseSafetyError,
+    _get_local_test_port,
     validate_db_name,
     validate_disposable_confirmation,
     validate_host_port,
@@ -110,13 +110,14 @@ def normalize_constraint_def(definition: str) -> str:
 
 def build_connection_url(password: str, database: str) -> str:
     """Build the connection URL using SQLAlchemy URL.create() with asyncpg driver."""
-    validate_connection_params(_PG_HOST, _PG_PORT)
+    port = _get_local_test_port()
+    validate_connection_params(_PG_HOST, port)
     url = URL.create(
         drivername="postgresql+asyncpg",
         username=_PG_USER,
         password=password,
         host=_PG_HOST,
-        port=_PG_PORT,
+        port=port,
         database=database,
     )
     return url.render_as_string(hide_password=False)
@@ -449,7 +450,7 @@ def format_result(result: DetectionResult) -> str:
     """Format detection result for human-readable output."""
     lines = []
     lines.append(f"Database safety: {'VERIFIED' if result.is_safe() else 'FAILED'}")
-    lines.append(f"Target: {_PG_HOST}:{_PG_PORT}")
+    lines.append(f"Target: {_PG_HOST}:{_get_local_test_port()}")
     lines.append(f"Database: {result.alembic_revisions[0] if result.alembic_revisions else 'N/A'}")
     revisions = ", ".join(result.alembic_revisions) if result.alembic_revisions else "NONE"
     lines.append(f"Alembic revision(s): {revisions}")

@@ -349,7 +349,7 @@ def test_patient_profile_payload_contract(client, as_role):
 
     body = resp.json()
     assert set(body) == {"id", "email", "role"}
-    assert body["role"] == UserRole.PATIENT.value
+    assert body["role"] == "patient"  # API returns normalized lowercase role
 
 
 # ---------------------------------------------------------------------------

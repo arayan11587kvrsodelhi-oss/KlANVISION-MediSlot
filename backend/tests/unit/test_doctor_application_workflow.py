@@ -588,10 +588,11 @@ async def test_approval_commits_even_if_activation_email_fails(monkeypatch):
 @pytest.mark.asyncio
 async def test_activation_is_expiring_and_single_use(monkeypatch):
     """Verified doctor: activation produces an active account and a bookable profile."""
+    from app.models.user import UserRole
     doctor_id = uuid4()
     user = SimpleNamespace(
         id=uuid4(),
-        role="doctor",
+        role=UserRole.DOCTOR,
         is_active=False,
         password_hash="placeholder",
     )
@@ -650,10 +651,11 @@ async def test_activation_is_expiring_and_single_use(monkeypatch):
 @pytest.mark.asyncio
 async def test_activation_without_verification_keeps_doctor_unbookable(monkeypatch):
     """Audit finding 1: activation must not imply clinical verification."""
+    from app.models.user import UserRole
     doctor_id = uuid4()
     user = SimpleNamespace(
         id=uuid4(),
-        role="doctor",
+        role=UserRole.DOCTOR,
         is_active=False,
         password_hash="placeholder",
     )

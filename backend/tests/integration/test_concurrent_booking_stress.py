@@ -92,7 +92,7 @@ async def _create_doctor_and_patients(
                 )
                 VALUES (
                     :id, NOW(), NOW(), :email,
-                    'hash', 'doctor', true
+                    'hash', 'DOCTOR', true
                 )
             """),
             {"id": doctor_user_id, "email": doc_email},
@@ -134,7 +134,7 @@ async def _create_doctor_and_patients(
                     )
                     VALUES (
                         :id, NOW(), NOW(), :email,
-                        'hash', 'patient', true
+                        'hash', 'PATIENT', true
                     )
                 """),
                 {

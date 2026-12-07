@@ -17,9 +17,11 @@ from app.schemas.base import BaseResponse
 from app.services.appointment_service import (
     HOURS_PER_DAY,
     MINUTES_PER_HOUR,
+    AppointmentServiceError,
     AppointmentTimezoneError,
     _parse_unavailable_dates,
     _utc_starts_ends,
+    validate_slot_minutes,
 )
 from app.services.auth_service import (
     get_doctor as get_doctor_service,
@@ -221,6 +223,11 @@ async def update_my_availability(
     slot_minutes = body.get("slot_minutes", 30)
 
     try:
+        validate_slot_minutes(slot_minutes)
+    except AppointmentServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    try:
         sf = get_session_factory()
         async with sf() as session:
             doctor = await _get_doctor_profile_for_user(session, user.id)
@@ -277,7 +284,9 @@ async def get_my_appointments(user: User = Depends(get_current_user)):
                 "doctorId": str(a.doctor_id),
                 "patientId": str(a.patient_id),
                 "date": (
-                    a.date.date().isoformat() if isinstance(a.date, datetime) else str(a.date)
+                    a.date.date().isoformat()
+                    if isinstance(a.date, datetime)
+                    else a.date.isoformat()
                 ),
                 "time": (
                     a.appointment_time.strftime("%H:%M")
@@ -389,9 +398,9 @@ async def reschedule_appointment_endpoint(
                     "note": f"Rescheduled to {new_date} at {new_time_str}",
                 }
             )
-            apt.previous_slot_date = apt.date
+            apt.previous_slot_date = apt.date.date() if isinstance(apt.date, datetime) else apt.date
             apt.previous_slot_time = apt.appointment_time
-            apt.date = datetime.combine(target_date, _time_type.min)
+            apt.date = target_date
             apt.appointment_time = new_time
             apt.starts_at = new_utc
             apt.ends_at = new_ends_at

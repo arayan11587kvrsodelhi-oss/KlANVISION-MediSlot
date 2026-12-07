@@ -36,7 +36,7 @@ def upgrade() -> None:
         sa.Column("last_login_at", sa.DateTime(timezone=False)),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("email", name="uq_users_email"),
-        sa.CheckConstraint("role IN ('patient', 'doctor', 'admin')", name="ck_users_role"),
+        sa.CheckConstraint("role IN ('PATIENT', 'DOCTOR', 'ADMIN')", name="ck_users_role"),
     )
     op.create_index("ix_users_email_lower", "users", [sa.text("lower(email)")])
     op.create_index("ix_users_role", "users", ["role"])

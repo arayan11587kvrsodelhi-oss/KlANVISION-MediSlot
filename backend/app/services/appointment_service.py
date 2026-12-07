@@ -13,6 +13,21 @@ from app.models.user import DoctorProfile, PatientProfile
 HOURS_PER_DAY = 24
 MINUTES_PER_HOUR = 60
 CANCEL_WINDOW_HOURS = 2
+MIN_SLOT_MINUTES = 5
+MAX_SLOT_MINUTES = 120
+
+
+def validate_slot_minutes(slot_minutes: object) -> int:
+    """Validate that slot_minutes is an integer within [5, 120]."""
+    if (
+        isinstance(slot_minutes, bool)
+        or not isinstance(slot_minutes, int)
+        or not MIN_SLOT_MINUTES <= slot_minutes <= MAX_SLOT_MINUTES
+    ):
+        raise AppointmentServiceError(
+            f"Slot duration must be between {MIN_SLOT_MINUTES} and {MAX_SLOT_MINUTES} minutes."
+        )
+    return slot_minutes
 
 
 class AppointmentServiceError(Exception):
@@ -70,8 +85,7 @@ def _parse_availability(availability):
 
 def validate_availability_time_slot(start_str, end_str, slot_minutes):
     """Validate that a working window can fit at least one appointment slot."""
-    if slot_minutes <= 0:
-        raise AppointmentServiceError("Slot duration must be positive.")
+    validate_slot_minutes(slot_minutes)
 
     try:
         start_h, start_m = map(int, start_str.split(":"))
@@ -329,12 +343,10 @@ async def get_available_slots(
         return []
     target, day_windows = day_context
 
-    target_dt = datetime.combine(target, time.min)
-
     result = await session.execute(
         select(Appointment).where(
             Appointment.doctor_id == doctor_id,
-            Appointment.date == target_dt,
+            Appointment.date == target,
             Appointment.status.in_({"Scheduled", "Rescheduled"}),
         )
     )
@@ -429,8 +441,7 @@ async def book_appointment(  # noqa: PLR0913, PLR0917 - public service signature
     The database exclusion constraint is the final protection against
     concurrent booking requests. SELECT FOR UPDATE cannot lock an empty range.
     """
-    if slot_minutes <= 0:
-        raise AppointmentServiceError("Appointment duration must be positive.")
+    validate_slot_minutes(slot_minutes)
 
     result = await session.execute(select(DoctorProfile).where(DoctorProfile.id == doctor_id))
     doctor = result.scalar_one_or_none()
@@ -475,7 +486,7 @@ async def book_appointment(  # noqa: PLR0913, PLR0917 - public service signature
     appointment = Appointment(
         doctor_id=doctor_id,
         patient_id=patient_id,
-        date=datetime.combine(date_val, time.min),
+        date=date_val,
         appointment_time=time_val,
         slot_minutes=slot_minutes,
         status=AppointmentStatus.SCHEDULED,

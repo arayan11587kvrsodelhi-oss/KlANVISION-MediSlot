@@ -30,6 +30,7 @@ from app.core.safety import (  # noqa: F401
     _PG_USER,
     MIGRATION_TEST_DATABASE_NAME,
     DatabaseSafetyError,
+    _get_local_test_port,
     _parse_database_url,
     build_migration_test_database_url,
     build_test_database_url,

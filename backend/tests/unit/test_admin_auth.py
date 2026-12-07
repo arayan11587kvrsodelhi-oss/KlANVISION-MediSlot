@@ -19,12 +19,13 @@ from fastapi import FastAPI, HTTPException
 class TestRequireAdminDependency:
     """Test the require_admin authorization dependency directly."""
 
-    def _create_user(self, role="admin"):
+    def _create_user(self, role="ADMIN"):
         """Create a mock user with the specified role."""
+        from app.models.user import UserRole
         user = MagicMock()
         user.id = "test-user-id"
-        user.email = f"test@{role}.example.com"
-        user.role = role
+        user.email = f"test@{role.lower()}.example.com"
+        user.role = UserRole[role.upper()] if isinstance(role, str) else role
         user.is_active = True
         return user
 
@@ -46,7 +47,7 @@ class TestRequireAdminDependency:
         with pytest.raises(HTTPException) as exc_info:
             await require_admin(current_user=current_user)
         assert exc_info.value.status_code == 403
-        assert "Role 'admin' required" in str(exc_info.value.detail)
+        assert "Role 'ADMIN' required" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
     async def test_require_admin_rejects_doctor(self):
@@ -57,18 +58,22 @@ class TestRequireAdminDependency:
         with pytest.raises(HTTPException) as exc_info:
             await require_admin(current_user=current_user)
         assert exc_info.value.status_code == 403
-        assert "Role 'admin' required" in str(exc_info.value.detail)
+        assert "Role 'ADMIN' required" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
     async def test_require_admin_rejects_invalid_role(self):
         """require_admin must raise 403 when user has an unexpected role."""
         from app.core.dependencies import require_admin
 
-        current_user = self._create_user("unknown_role")
+        user = MagicMock()
+        user.id = "test-user-id"
+        user.email = "test@unknown.example.com"
+        user.role = "unknown_role"  # String that doesn't match any enum
+        user.is_active = True
         with pytest.raises(HTTPException) as exc_info:
-            await require_admin(current_user=current_user)
+            await require_admin(current_user=user)
         assert exc_info.value.status_code == 403
-        assert "Role 'admin' required" in str(exc_info.value.detail)
+        assert "Role 'ADMIN' required" in str(exc_info.value.detail)
 
 
 class TestAdminEndpointsAuth:
